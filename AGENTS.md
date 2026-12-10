@@ -82,5 +82,25 @@ bin/devbox-* to /usr/local/bin.
 - Docker's apt channel may lag a brand-new Ubuntu codename; 26-docker.sh falls
   back to the `noble` channel — keep that fallback when touching it.
 
-Commits: short imperative subject lines (see `git log`), e.g.
-"26-docker: fall back to noble channel".
+## Commit messages
+
+Conventional Commits — `type: subject`, or `type(scope): subject` when a change
+targets a single module or utility:
+
+```
+fix(docker): fall back to noble channel on unpublished codenames
+
+docker.com can lag a new Ubuntu release; pin the last LTS channel
+so first boots keep working.
+```
+
+- **Subject**: imperative mood ("add", not "added"), lowercase, no trailing
+  period, ≤ 50 chars.
+- **Body**: optional, after a blank line — explain what the change does and
+  why it is needed, wrapped at ~72 columns. Skip it when the subject alone is
+  enough.
+- **Types**: `feat` (new module or utility), `fix` (broken existing behavior),
+  `docs` (README, runbooks, this file), `chore` (repo plumbing), `refactor`,
+  `test` (container harness).
+- One logical change per commit; code and the docs describing exactly that
+  change belong together.
