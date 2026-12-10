@@ -22,7 +22,7 @@ upctl server create \
   --hostname devbox \
   --zone de-fra-1 \
   --plan 2xCPU-4GB \
-  --os "Ubuntu Server 24.04 LTS" \
+  --os "Ubuntu Server 26.04 LTS" \
   --username root \
   --ssh-keys ~/.ssh/id_ed25519.pub \
   --user-data "$(cat cloud-init/user-data.txt)"
@@ -36,7 +36,8 @@ Notes:
   plan/zone names and the `--ssh-keys` format on your upctl version.
 - Console alternative: Create server → *Delivery* → advanced/custom options →
   **user data** field → paste the contents of `cloud-init/user-data.txt`.
-- Ubuntu 24.04 or 26.04 templates, both supported.
+- Ubuntu 26.04 LTS template — the only supported target. Check
+  `upctl server create --help` for the current template name.
 
 ## 3. Verify (~3-4 minutes)
 

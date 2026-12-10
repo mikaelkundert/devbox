@@ -4,7 +4,8 @@ Utilities and helper scripts to go from **zero → fully provisioned devbox in
 ~4 minutes** on [Hetzner](docs/hetzner.md) or [UpCloud](docs/upcloud.md):
 opencode, Node.js (nvm), Rust (rustup), Docker, and everyday CLI tooling —
 injected entirely through a cloud-init `#include` directive that points at
-this repository.
+this repository. Target OS: **Ubuntu 26.04 LTS** (any CPU architecture) —
+the only supported version.
 
 ## Design constraints
 
@@ -91,7 +92,7 @@ opencode auth login     # first-run auth for opencode
 
 ## Converging an existing box
 
-The same entry point works on any already-running Ubuntu 24.04/26.04 box
+The same entry point works on any already-running Ubuntu 26.04 box
 (this includes the box the repo was developed on):
 
 ```bash
@@ -116,8 +117,8 @@ Environment variables (set before running `install.sh`, or edit
 ## Testing without a server
 
 ```bash
-test/run-in-docker.sh                 # ubuntu:24.04 on your host's arch
-test/run-in-docker.sh ubuntu:26.04    # other supported LTS
+test/run-in-docker.sh                 # ubuntu:26.04 on your host's arch
+test/run-in-docker.sh ubuntu:26.10   # experiments only — not a supported target
 ```
 
 Runs `install.sh` twice inside a container — the second run must be a clean

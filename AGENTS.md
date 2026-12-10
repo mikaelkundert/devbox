@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Bash-only provisioning repo: a cloud-init chain turns a fresh Ubuntu 24.04/26.04
+Bash-only provisioning repo: a cloud-init chain turns a fresh Ubuntu 26.04
 server (Hetzner/UpCloud) into a disposable devbox — opencode, Node.js (nvm),
 Rust (rustup), Docker, everyday CLI tooling. All shell, no build system.
 
@@ -26,8 +26,7 @@ Rust (rustup), Docker, everyday CLI tooling. All shell, no build system.
 ## Commands
 
 ```bash
-test/run-in-docker.sh                   # full container test (default ubuntu:24.04, needs Docker)
-test/run-in-docker.sh ubuntu:26.04      # the other supported LTS
+test/run-in-docker.sh                   # full container test (default ubuntu:26.04, needs Docker)
 shellcheck bin/* cloud-init/*.sh scripts/install.sh scripts/lib/*.sh \
   scripts/modules/*.sh test/*.sh        # not wired up yet — run it if available
 bin/set-repo OWNER/REPO [branch]        # retarget the bootstrap chain (run from a checkout)

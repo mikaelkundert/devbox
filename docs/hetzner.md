@@ -21,7 +21,7 @@ hcloud ssh-key create --name mykey \
 hcloud server create \
   --name devbox \
   --type cax11 \
-  --image ubuntu-24.04 \
+  --image ubuntu-26.04 \
   --location fsn1 \
   --ssh-key mykey \
   --user-data-from-file cloud-init/user-data.txt
@@ -32,7 +32,8 @@ Notes:
 - **Any `--type` works on any CPU architecture** — `cax*` (ARM64), `cx*` /
   `cpx*` (x86) — the setup scripts are arch-agnostic. `cax11` is just the
   2 vCPU / 4 GiB example.
-- `--image ubuntu-24.04` or `--image ubuntu-26.04`, both supported.
+- `--image ubuntu-26.04` — the only supported image; the setup targets
+  Ubuntu 26.04 LTS.
 - Console alternative: Cloud Console → New server → *Cloud config* field →
   paste the contents of `cloud-init/user-data.txt`.
 - `--user-data-from-file -` also accepts stdin.

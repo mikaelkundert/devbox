@@ -19,9 +19,9 @@ if [ "$OS_ID" != "ubuntu" ] && [ "$OS_FORCE" != "1" ]; then
   die "unsupported OS '${OS_ID}' — this setup targets Ubuntu LTS (set DEVBOX_FORCE_OS=1 to try anyway)"
 fi
 case "$OS_VERSION" in
-  24.04|26.04) ;; # supported Ubuntu LTS cloud images
+  26.04) ;; # the supported Ubuntu LTS cloud image
   *)
-    [ "$OS_FORCE" = "1" ] || die "unsupported Ubuntu '${OS_VERSION}' — supported: 24.04, 26.04 (set DEVBOX_FORCE_OS=1 to try anyway)"
+    [ "$OS_FORCE" = "1" ] || die "unsupported Ubuntu '${OS_VERSION}' — supported: 26.04 (set DEVBOX_FORCE_OS=1 to try anyway)"
     ;;
 esac
 
