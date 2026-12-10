@@ -46,7 +46,10 @@ printf 'opencode:   %s\n' "$(ver 'opencode --version')"
 section "── system ────────────────────────────────────────────"
 DOCKER_VER="$(docker --version 2>/dev/null)"
 printf 'docker:     %s\n' "${DOCKER_VER:-n/a}"
-printf 'docker svc: %s\n' "$(systemctl is-active docker 2>/dev/null || echo unknown)"
+# `systemctl is-active` prints "inactive" AND exits non-zero for stopped
+# units — the old `|| echo unknown` therefore appended a bogus second line.
+docker_svc="$(systemctl is-active docker 2>/dev/null)"
+printf 'docker svc: %s\n' "${docker_svc:-unknown}"
 if [ "$(id -u)" -eq 0 ]; then
   printf 'firewall:   %s\n' "$(ufw status 2>/dev/null | awk '/^Status:/ {print $2}')"
 else
