@@ -43,7 +43,7 @@ Notes:
 ```bash
 ssh root@<SERVER_IP>         # login banner prints status + provider help
 cloud-init status --wait     # blocks until the setup chain has finished
-devbox-info                  # versions: node / cargo / opencode / docker
+devbox-info                  # versions + host facts + opencode providers
 ```
 
 If something failed: `tail -100 /var/log/devbox-setup.log` — everything is

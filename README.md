@@ -88,7 +88,7 @@ opencode auth login     # first-run auth — hetzner / scaleway / verda / …
 
 | Command | Runs as | What it does |
 |---|---|---|
-| `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date |
+| `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date, configured opencode providers |
 | `devbox-banner` | any | the login banner on demand: host facts, toolchains, docker/ufw, opencode providers + help |
 | `devbox-port-allow` | root | open a port to the public internet — `8080` (tcp implied), `53/udp`, `3000:3010/tcp`, `80,443/tcp` |
 | `devbox-port-deny` | root | close a port again (removes the allow rule — default-deny returns; refuses to touch SSH) |

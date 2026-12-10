@@ -41,7 +41,26 @@ printf 'node:       %s\n' "$(ver 'node -v')"
 printf 'npm:        %s\n' "$(ver 'npm -v')"
 printf 'rustc:      %s\n' "$(ver 'rustc --version')"
 printf 'cargo:      %s\n' "$(ver 'cargo --version')"
-printf 'opencode:   %s\n' "$(ver 'opencode --version')"
+OPENCODE="$(ver 'opencode --version')"
+printf 'opencode:   %s\n' "$OPENCODE"
+
+section "── opencode providers (user: ${DEVBOX_USER}) ──────"
+if [ "$OPENCODE" = "n/a" ]; then
+  CONFIGURED="(opencode not installed)"
+else
+  AUTH_JSON="$(as_dev 'opencode auth list --format json 2>/dev/null')"
+  if command -v jq >/dev/null 2>&1 \
+     && printf '%s' "$AUTH_JSON" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    CONFIGURED="$(printf '%s' "$AUTH_JSON" \
+      | jq -r '[ .[] | select((.connections // []) | length > 0) | .name ] | join(", ")')"
+    [ -n "$CONFIGURED" ] || CONFIGURED="(none — add one below)"
+  else
+    CONFIGURED="(unknown — run: opencode auth list)"
+  fi
+fi
+printf ' configured: %s\n' "$CONFIGURED"
+printf " add:        su - %s -c 'opencode auth login <provider-id>'\n" "$DEVBOX_USER"
+printf '             e.g. hetzner | scaleway | verda (bare picker: opencode auth login)\n'
 
 section "── system ────────────────────────────────────────────"
 DOCKER_VER="$(docker --version 2>/dev/null)"
