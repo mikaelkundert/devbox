@@ -60,6 +60,10 @@ opencode auth login   # first run only
 
 The `developer` user has no sudo; admin work happens as root.
 
+Need a port open to the world for a demo? As root: `devbox-port-allow 8080`
+(tcp is implied) — take it back with `devbox-port-deny 8080`. SSH is never
+closed by it; `docker run -p` ports bypass ufw entirely.
+
 ## 5. Session over — destroy
 
 The box is disposable: push your work (git remotes, artifacts elsewhere)

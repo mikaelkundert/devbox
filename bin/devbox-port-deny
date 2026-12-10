@@ -1,0 +1,88 @@
+#!/bin/bash
+# devbox-port-deny — close a port by removing its allow rule (ufw delete).
+# The box's default posture is deny-incoming (25-firewall), so dropping the
+# allow rule IS the deny — no blocking rule is added, nothing accumulates.
+#   devbox-port-deny 8080          # removes 8080/tcp
+#   devbox-port-deny 53/udp
+#   devbox-port-deny 80,443/tcp    # removes one rule per port
+# Run as root. Self-contained (no repo dependency). Idempotent: closing a
+# port that is not open is a clean no-op. Refuses to touch SSH — see the
+# lockout guard below.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+log() { printf '[devbox-port-deny] %s\n' "$*"; }
+die() { printf '[devbox-port-deny] ERROR: %s\n' "$*" >&2; exit 1; }
+usage() {
+  printf 'usage: devbox-port-deny <spec>\n' >&2
+  printf '  spec: 8080 | 53/udp | 3000:3010/tcp | 80,443/tcp   (tcp is the default)\n' >&2
+}
+
+[ "$(id -u)" -eq 0 ] || die "run as root (ssh as root, or sudo -i)"
+command -v ufw >/dev/null 2>&1 || die "ufw not installed — re-run scripts/install.sh"
+[[ "$(ufw status)" == "Status: active"* ]] \
+  || die "ufw is inactive — re-run scripts/install.sh (25-firewall enables it)"
+
+[ $# -eq 1 ] || { usage; exit 1; }
+SPEC="$1"
+
+# Split an optional "/proto" suffix off the spec; tcp is the default.
+PROTO="tcp"
+PORTS="$SPEC"
+if [[ "$SPEC" == */* ]]; then
+  PORTS="${SPEC%/*}"
+  PROTO="${SPEC##*/}"
+fi
+case "$PROTO" in
+  tcp|udp) ;;
+  *) die "protocol must be tcp or udp, not '${PROTO}'" ;;
+esac
+if ! [[ "$PORTS" =~ ^[0-9]+(:[0-9]+)?(,[0-9]+(:[0-9]+)?)*$ ]]; then
+  usage
+  die "invalid port spec: '${SPEC}'"
+fi
+
+IFS=',' read -ra ITEMS <<<"$PORTS"
+
+check_port() { # bounds-check one port number; die outside 1..65535
+  [ "$1" -ge 1 ] || die "port must be >= 1: $1"
+  [ "$1" -le 65535 ] || die "port must be <= 65535: $1"
+}
+
+# Validate, and run the lockout guard, for EVERY item before touching ufw —
+# a spec like "22,8080" must be refused as a whole, not half-applied.
+RULES=()
+for item in "${ITEMS[@]}"; do
+  lo="$item"; hi="$item"
+  if [[ "$item" == *:* ]]; then
+    lo="${item%%:*}"; hi="${item##*:}"
+    check_port "$lo"
+    check_port "$hi"
+    [ "$lo" -le "$hi" ] || die "range start exceeds end: ${item}"
+  else
+    check_port "$item"
+  fi
+  # Lockout guard: the only way into this box is SSH as root — closing
+  # port 22 bricks it, with no console fallback. If someone truly wants
+  # that, they can still use raw ufw on purpose.
+  if [ "$lo" -le 22 ] && [ "$hi" -ge 22 ]; then
+    die "refusing to close SSH (port 22) — edit ufw manually if you really mean it"
+  fi
+  RULES+=("${item}/${PROTO}")
+done
+
+# rule_open <port/proto> — 0 when `ufw status` lists exactly this rule.
+# v6 rows repeat the first column, so equality on $1 covers both. awk (not
+# grep -q) because grep -q can exit 1 via SIGPIPE under `pipefail`.
+rule_open() {
+  ufw status | awk -v r="$1" '$1 == r { found = 1 } END { exit !found }'
+}
+
+for rule in "${RULES[@]}"; do
+  if rule_open "$rule"; then
+    ufw delete allow "$rule" >/dev/null
+    log "closed ${rule} (allow rule removed)"
+  else
+    log "${rule} not open — no-op"
+  fi
+done

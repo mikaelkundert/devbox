@@ -24,7 +24,9 @@ chmod +x /etc/update-motd.d/99-devbox
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ -d "${REPO_ROOT}/bin" ]; then
   install -m 0755 "${REPO_ROOT}"/bin/devbox-* /usr/local/bin/
-  log "installed devbox utilities to /usr/local/bin (devbox-info, devbox-update)"
+  # Enumerate from the glob so the log stays truthful as utilities are added.
+  UTILITIES="$(basename -a "${REPO_ROOT}"/bin/devbox-* | paste -sd, -)"
+  log "installed devbox utilities to /usr/local/bin (${UTILITIES})"
 fi
 
 SUMMARY="$(run_as_developer 'echo "node=$(node -v 2>/dev/null || echo n/a) npm=$(npm -v 2>/dev/null || echo n/a) rustc=$(rustc --version 2>/dev/null || echo n/a) cargo=$(cargo --version 2>/dev/null || echo n/a) opencode=$(opencode --version 2>/dev/null || echo n/a)"')"

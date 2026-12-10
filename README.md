@@ -34,7 +34,7 @@ the only supported version.
 | Docker CE | official apt repo (any arch) | system | apt / `devbox-update` |
 | Dev CLI basics | apt: build-essential, pkg-config, libssl-dev, ripgrep, fd, jq, fzf, tmux, htop, … | system | apt |
 | Swap | 4 GiB `/swapfile` (tunable) | system | — |
-| Firewall | ufw: deny incoming, allow OpenSSH only | system | `ufw allow …` |
+| Firewall | ufw: deny incoming, allow OpenSSH only | system | `devbox-port-allow/deny` |
 | Patching | unattended-upgrades (security only) | system | — |
 
 The `developer` user: uid/gid 1000 on fresh boxes, `/bin/bash`, member of
@@ -88,7 +88,20 @@ opencode auth login     # first-run auth for opencode
 | Command | Runs as | What it does |
 |---|---|---|
 | `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date |
+| `devbox-port-allow` | root | open a port to the public internet — `8080` (tcp implied), `53/udp`, `3000:3010/tcp`, `80,443/tcp` |
+| `devbox-port-deny` | root | close a port again (removes the allow rule — default-deny returns; refuses to touch SSH) |
 | `devbox-update` | root | apt upgrade + `rustup update` + nvm node bump + `opencode upgrade` |
+
+```bash
+devbox-port-allow 8080        # open 8080/tcp to the world
+devbox-port-deny 8080         # …and take it back
+```
+
+Both are thin `ufw` wrappers and safe to re-run (a no-op when the port is
+already in the wanted state); `devbox-port-deny` refuses anything that would
+close SSH — on a root-SSH-only box that means losing the box. One caveat:
+`docker run -p` publishes ports through Docker's own iptables rules and
+bypasses ufw, so these manage non-Docker ports only.
 
 ## Converging an existing box
 
@@ -140,7 +153,7 @@ no-op (idempotency check).
 ```
 cloud-init/   user-data.txt (what you paste), bootstrap.sh (first-boot entry)
 scripts/      install.sh + lib/common.sh (knobs, helpers) + modules/ (numbered, ordered)
-bin/          set-repo (repo targeting), devbox-info, devbox-update (day-2 utilities)
+bin/          set-repo (repo targeting), devbox-info, devbox-port-allow/deny, devbox-update (day-2 utilities)
 docs/         hetzner.md, upcloud.md — create/verify/destroy runbooks
 test/         run-in-docker.sh — container idempotency test
 ```

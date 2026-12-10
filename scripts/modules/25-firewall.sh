@@ -1,7 +1,7 @@
 #!/bin/bash
 # 25-firewall: default-deny incoming, SSH only.
 # The devbox is disposable and root is the only login — keep exposure minimal.
-# Open web ports ad hoc when a project needs them: ufw allow 80,443/tcp
+# Open ports ad hoc when a project needs them: devbox-port-allow 80,443/tcp
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 
 require_root

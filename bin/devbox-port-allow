@@ -1,0 +1,86 @@
+#!/bin/bash
+# devbox-port-allow — open a port (or list/range of ports) to the public
+# internet. Plain numbers mean tcp:
+#   devbox-port-allow 8080          # → 8080/tcp
+#   devbox-port-allow 53/udp
+#   devbox-port-allow 3000:3010/tcp
+#   devbox-port-allow 80,443/tcp    # → one rule per port
+# Run as root: ssh as root, then `devbox-port-allow 8080`.
+# Self-contained (no repo dependency). Idempotent: re-running is a no-op.
+# NB: `docker run -p` publishes ports through Docker's own iptables rules
+# and bypasses ufw entirely — this utility governs non-Docker ports only.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+log() { printf '[devbox-port-allow] %s\n' "$*"; }
+die() { printf '[devbox-port-allow] ERROR: %s\n' "$*" >&2; exit 1; }
+usage() {
+  printf 'usage: devbox-port-allow <spec>\n' >&2
+  printf '  spec: 8080 | 53/udp | 3000:3010/tcp | 80,443/tcp   (tcp is the default)\n' >&2
+}
+
+[ "$(id -u)" -eq 0 ] || die "run as root (ssh as root, or sudo -i)"
+command -v ufw >/dev/null 2>&1 || die "ufw not installed — re-run scripts/install.sh"
+[[ "$(ufw status)" == "Status: active"* ]] \
+  || die "ufw is inactive — re-run scripts/install.sh (25-firewall enables it)"
+
+[ $# -eq 1 ] || { usage; exit 1; }
+SPEC="$1"
+
+# Split an optional "/proto" suffix off the spec; tcp is the default.
+PROTO="tcp"
+PORTS="$SPEC"
+if [[ "$SPEC" == */* ]]; then
+  PORTS="${SPEC%/*}"
+  PROTO="${SPEC##*/}"
+fi
+case "$PROTO" in
+  tcp|udp) ;;
+  *) die "protocol must be tcp or udp, not '${PROTO}'" ;;
+esac
+if ! [[ "$PORTS" =~ ^[0-9]+(:[0-9]+)?(,[0-9]+(:[0-9]+)?)*$ ]]; then
+  usage
+  die "invalid port spec: '${SPEC}'"
+fi
+
+# Comma lists are expanded to one entry per port — ufw stores them that
+# way, which keeps the "already open" check below exact.
+IFS=',' read -ra ITEMS <<<"$PORTS"
+
+check_port() { # bounds-check one port number; die outside 1..65535
+  [ "$1" -ge 1 ] || die "port must be >= 1: $1"
+  [ "$1" -le 65535 ] || die "port must be <= 65535: $1"
+}
+
+RULES=()
+for item in "${ITEMS[@]}"; do
+  if [[ "$item" == *:* ]]; then
+    check_port "${item%%:*}"
+    check_port "${item##*:}"
+    [ "${item%%:*}" -le "${item##*:}" ] || die "range start exceeds end: ${item}"
+  else
+    check_port "$item"
+  fi
+  RULES+=("${item}/${PROTO}")
+done
+
+# rule_open <port/proto> — 0 when `ufw status` lists exactly this rule.
+# v6 rows repeat the first column, so equality on $1 covers both. awk (not
+# grep -q) because grep -q can exit 1 via SIGPIPE under `pipefail`.
+rule_open() {
+  ufw status | awk -v r="$1" '$1 == r { found = 1 } END { exit !found }'
+}
+
+for rule in "${RULES[@]}"; do
+  if rule_open "$rule"; then
+    log "${rule} already open — no-op"
+    continue
+  fi
+  ufw allow "$rule" >/dev/null
+  log "opened ${rule} to the public internet"
+done
+
+# Echo what ufw now holds for this spec (v4 and v6 rows). Specs contain only
+# [0-9:/,], so joining them with '|' into a regex is safe.
+PATTERN="$(IFS='|'; printf '%s' "${RULES[*]}")"
+ufw status | awk -v p="^(${PATTERN})$" '$1 ~ p { print "  " $0 }'
