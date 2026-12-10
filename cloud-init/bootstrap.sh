@@ -12,7 +12,7 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-REPO_URL="https://github.com/OWNER/REPO.git"
+REPO_URL="https://github.com/mikaelkundert/devbox.git"
 REPO_REF="main"
 DEST="/opt/devbox-setup"
 

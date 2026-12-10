@@ -1,2 +1,2 @@
 #include
-https://raw.githubusercontent.com/OWNER/REPO/main/cloud-init/bootstrap.sh
+https://raw.githubusercontent.com/mikaelkundert/devbox/main/cloud-init/bootstrap.sh
