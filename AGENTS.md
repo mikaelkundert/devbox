@@ -1,0 +1,86 @@
+# AGENTS.md
+
+Bash-only provisioning repo: a cloud-init chain turns a fresh Ubuntu 24.04/26.04
+server (Hetzner/UpCloud) into a disposable devbox — opencode, Node.js (nvm),
+Rust (rustup), Docker, everyday CLI tooling. All shell, no build system.
+
+## Non-negotiable rules
+
+1. **Any architecture.** Never hardcode an arch — apt resolves per-arch
+   packages, the Docker repo line carries `$(dpkg --print-architecture)`, and
+   nvm/rustup/opencode auto-detect the platform. Architecture is logged in
+   preflight, never rejected.
+2. **Everything is idempotent.** Detect-then-act (`command -v …`, file checks)
+   before doing any work. A re-run must converge to a clean no-op — the
+   container test enforces this by running `install.sh` twice.
+3. **Strict, fail-fast.** Every script starts with `#!/bin/bash`,
+   `set -euo pipefail` and `export DEBIAN_FRONTEND=noninteractive`. The first
+   failure aborts the run.
+4. **Root installs, developer uses.** Modules run as root; user-scoped tools
+   (nvm, rustup, opencode) are installed via `run_as_developer` (a `su -`
+   login shell). The `developer` user has no sudo by design.
+5. **Boxes are disposable.** No state on a box matters — anything precious
+   lives in git remotes and external services. Never add code that assumes a
+   long-lived machine.
+
+## Commands
+
+```bash
+test/run-in-docker.sh                   # full container test (default ubuntu:24.04, needs Docker)
+test/run-in-docker.sh ubuntu:26.04      # the other supported LTS
+shellcheck bin/* cloud-init/*.sh scripts/install.sh scripts/lib/*.sh \
+  scripts/modules/*.sh test/*.sh        # not wired up yet — run it if available
+bin/set-repo OWNER/REPO [branch]        # retarget the bootstrap chain (run from a checkout)
+```
+
+The container test runs `install.sh` twice — the second run must pass as a
+no-op. It sets `DEVBOX_TEST_MODE=1`, which makes the swap/ufw/docker modules
+skip; anything that cannot run in a container must guard itself with
+`skip_in_test`.
+
+## How it fits together
+
+cloud-init/user-data.txt (`#include` URL) → cloud-init/bootstrap.sh (root, first
+boot: apt git+ca-certificates, clone this repo to /opt/devbox-setup) →
+scripts/install.sh (sources lib/common.sh, logs to /var/log/devbox-setup.log,
+runs modules in lexical order) → scripts/modules/NN-*.sh → 90-finalize writes
+/var/lib/devbox-setup/state, the disposable-box MOTD, and installs
+bin/devbox-* to /usr/local/bin.
+
+## Conventions
+
+- **A new setup step is a new module** in scripts/modules/ with the right
+  numeric sort position (00-preflight … 90-finalize). House pattern: shebang,
+  one-line purpose comment, source `…/lib/common.sh`, `require_root`, then
+  idempotent logic.
+- **Use the shared helpers** in scripts/lib/common.sh — `log`, `die`,
+  `require_root`, `apt_update`/`apt_install` (they retry apt-lock races),
+  `run_as_developer`, `developer_home`, `os_field`, `skip_in_test`,
+  `write_state`. Do not reimplement them or call raw `apt-get` in modules.
+- **Knobs are environment-overridable** and read via `${VAR:-default}`:
+  DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE and DEVBOX_TEST_MODE in
+  common.sh; DEVBOX_FORCE_OS in 00-preflight. No hardcoded versions inside
+  modules.
+- **bin/** holds standalone day-2 utilities: devbox-info (read-only, any user)
+  and devbox-update (root). Self-contained scripts with the same strict-bash
+  header and their own `log()` prefix. set-repo is the exception — it edits
+  files in a checkout rather than running on a box.
+- **Comments explain why**, not just what — rationale comments (e.g. the docker
+  channel fallback) live next to the logic they justify.
+- **Docs**: README.md is the user-facing source of truth; docs/hetzner.md and
+  docs/upcloud.md are create/verify/destroy runbooks. Update them whenever
+  knobs, paths, or behavior change.
+
+## Gotchas
+
+- `su - developer` needs the dash — only a login shell loads the
+  nvm/cargo/opencode PATH hooks. `su developer` silently looks broken.
+- apt can be briefly locked by unattended-upgrades right after boot — that is
+  why the retry-wrapped helpers exist.
+- The bootstrap chain fetches from the **published GitHub main branch**: changes
+  only reach new servers after commit + push, and the repo must be public.
+- Docker's apt channel may lag a brand-new Ubuntu codename; 26-docker.sh falls
+  back to the `noble` channel — keep that fallback when touching it.
+
+Commits: short imperative subject lines (see `git log`), e.g.
+"26-docker: fall back to noble channel".
