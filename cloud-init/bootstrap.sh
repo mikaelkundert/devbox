@@ -25,8 +25,12 @@ if [[ "$REPO_URL" == *"OWNER/REPO"* ]]; then
   fail "repository URL is still the placeholder — run bin/set-repo OWNER/REPO [branch], commit & push, then recreate the server"
 fi
 
-log "installing prerequisites (git, ca-certificates)…"
+log "apt: update + upgrade + autoremove…"
 apt-get update -y
+apt-get upgrade -y
+apt-get autoremove -y
+
+log "installing prerequisites (git, ca-certificates)…"
 apt-get install -y --no-install-recommends git ca-certificates
 
 log "cloning ${REPO_URL} (ref: ${REPO_REF})…"
