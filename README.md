@@ -35,6 +35,7 @@ the only supported version.
 | Dev CLI basics | apt: build-essential, pkg-config, libssl-dev, ripgrep, fd, jq, fzf, tmux, htop, … | system | apt |
 | Swap | 4 GiB `/swapfile` (tunable) | system | — |
 | Firewall | ufw: deny incoming, allow OpenSSH only | system | `devbox-port-allow/deny` |
+| Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` (stock MOTD noise disabled) | system | re-run `install.sh` |
 | Patching | unattended-upgrades (security only) | system | — |
 
 The `developer` user: uid/gid 1000 on fresh boxes, `/bin/bash`, member of
@@ -56,7 +57,7 @@ scripts/install.sh                                             (fail-fast, logs 
         │  modules in order — each idempotent:
         │  00 preflight → 10 base packages → 15 swap → 20 user
         │  → 25 firewall → 26 docker → 30 nodejs → 40 rust
-        │  → 50 opencode → 90 finalize (unattended-upgrades, motd, state)
+        │  → 50 opencode → 90 finalize (unattended-upgrades, login banner, state)
         ▼
 ready:  ssh root@IP  →  devbox-info  →  su - developer
 ```
@@ -76,11 +77,11 @@ git add -A && git commit -m "target my repo" && git push
 #    UpCloud:  docs/upcloud.md   (upctl … --user-data "$(cat cloud-init/user-data.txt)")
 
 # 3. ~4 minutes later:
-ssh root@<SERVER_IP>
+ssh root@<SERVER_IP>    # the login banner shows box status + provider help
 cloud-init status --wait
 devbox-info
 su - developer          # note the dash — login shell so nvm/cargo/opencode are on PATH
-opencode auth login     # first-run auth for opencode
+opencode auth login     # first-run auth — hetzner / scaleway / verda / …
 ```
 
 ## Day-2 utilities (installed to `/usr/local/bin`)
@@ -88,6 +89,7 @@ opencode auth login     # first-run auth for opencode
 | Command | Runs as | What it does |
 |---|---|---|
 | `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date |
+| `devbox-banner` | any | the login banner on demand: host facts, toolchains, docker/ufw, opencode providers + help |
 | `devbox-port-allow` | root | open a port to the public internet — `8080` (tcp implied), `53/udp`, `3000:3010/tcp`, `80,443/tcp` |
 | `devbox-port-deny` | root | close a port again (removes the allow rule — default-deny returns; refuses to touch SSH) |
 | `devbox-update` | root | apt upgrade + `rustup update` + nvm node bump + `opencode upgrade` |
@@ -102,6 +104,23 @@ already in the wanted state); `devbox-port-deny` refuses anything that would
 close SSH — on a root-SSH-only box that means losing the box. One caveat:
 `docker run -p` publishes ports through Docker's own iptables rules and
 bypasses ufw, so these manage non-Docker ports only.
+
+## Login banner
+
+Every SSH login (root, by design) prints a status banner before the prompt;
+`devbox-banner` re-renders it on demand, as any user:
+
+- host facts — OS, kernel, uptime/load, memory/swap, disk
+- toolchain health — node, npm, rustc, opencode versions (one `su -`
+  snapshot, so logins stay fast)
+- docker + ufw state, convergence timestamp
+- opencode providers — which have stored credentials, plus ready-to-paste
+  `opencode auth login <provider>` commands (default hints: Hetzner,
+  Scaleway, Verda — every other provider is on the interactive picker)
+
+`90-finalize` silences Ubuntu's stock MOTD noise (motd-news, help text, ESM
+blurbs, landscape graph, header) and keeps update counts and reboot notices;
+the hint list is the `DEVBOX_PROVIDERS` knob.
 
 ## Converging an existing box
 
@@ -126,6 +145,7 @@ Environment variables (set before running `install.sh`, or edit
 | `SWAP_SIZE` | `4G` | swapfile size |
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
 | `DEVBOX_TEST_MODE` | `0` | container-friendly: skip swap/ufw/docker |
+| `DEVBOX_PROVIDERS` | `hetzner scaleway verda` | provider ids shown in the login banner's auth hints (read by `devbox-banner`) |
 
 ## Testing without a server
 
@@ -153,7 +173,7 @@ no-op (idempotency check).
 ```
 cloud-init/   user-data.txt (what you paste), bootstrap.sh (first-boot entry)
 scripts/      install.sh + lib/common.sh (knobs, helpers) + modules/ (numbered, ordered)
-bin/          set-repo (repo targeting), devbox-info, devbox-port-allow/deny, devbox-update (day-2 utilities)
+bin/          set-repo (repo targeting), devbox-info, devbox-banner, devbox-port-allow/deny, devbox-update (day-2 utilities)
 docs/         hetzner.md, upcloud.md — create/verify/destroy runbooks
 test/         run-in-docker.sh — container idempotency test
 ```

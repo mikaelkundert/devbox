@@ -42,9 +42,10 @@ skip; anything that cannot run in a container must guard itself with
 cloud-init/user-data.txt (`#include` URL) → cloud-init/bootstrap.sh (root, first
 boot: apt git+ca-certificates, clone this repo to /opt/devbox-setup) →
 scripts/install.sh (sources lib/common.sh, logs to /var/log/devbox-setup.log,
-runs modules in lexical order) → scripts/modules/NN-*.sh → 90-finalize writes
-/var/lib/devbox-setup/state, the disposable-box MOTD, and installs
-bin/devbox-* to /usr/local/bin.
+runs modules in lexical order) → scripts/modules/NN-*.sh → 90-finalize
+installs bin/devbox-* to /usr/local/bin, slims Ubuntu's stock MOTD, points
+/etc/update-motd.d/99-devbox at devbox-banner (the login status banner), and
+writes /var/lib/devbox-setup/state.
 
 ## Conventions
 
@@ -58,12 +59,15 @@ bin/devbox-* to /usr/local/bin.
   `write_state`. Do not reimplement them or call raw `apt-get` in modules.
 - **Knobs are environment-overridable** and read via `${VAR:-default}`:
   DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE and DEVBOX_TEST_MODE in
-  common.sh; DEVBOX_FORCE_OS in 00-preflight. No hardcoded versions inside
-  modules.
-- **bin/** holds standalone day-2 utilities: devbox-info (read-only, any user)
-  and devbox-update (root). Self-contained scripts with the same strict-bash
-  header and their own `log()` prefix. set-repo is the exception — it edits
-  files in a checkout rather than running on a box.
+  common.sh; DEVBOX_FORCE_OS in 00-preflight; DEVBOX_PROVIDERS in
+  bin/devbox-banner (login-banner provider hints). No hardcoded versions
+  inside modules.
+- **bin/** holds standalone day-2 utilities: devbox-info and devbox-banner
+  (read-only, any user), devbox-port-allow/deny and devbox-update (root).
+  Self-contained scripts with the same strict-bash header and their own
+  `log()` prefix — devbox-banner is the exception on the log prefix: it is
+  display-only. set-repo is the exception on location — it edits files in a
+  checkout rather than running on a box.
 - **Comments explain why**, not just what — rationale comments (e.g. the docker
   channel fallback) live next to the logic they justify.
 - **Docs**: README.md is the user-facing source of truth; docs/hetzner.md and

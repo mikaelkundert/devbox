@@ -1,0 +1,128 @@
+#!/bin/bash
+# devbox-banner — the at-a-glance status banner shown at login.
+# pam_motd runs /etc/update-motd.d/99-devbox (written by 90-finalize), which
+# execs this script; it also works called by hand as root or as the devbox
+# user. Self-contained like devbox-info: missing tools degrade to "n/a" and
+# the script always exits 0 — it must never wedge a login shell.
+set -uo pipefail
+
+DEVBOX_USER="${DEVBOX_USER:-developer}"
+# Hint lines only — the providers this devbox is normally used with. Any
+# other provider is reachable via the bare interactive-picker line below.
+DEVBOX_PROVIDERS="${DEVBOX_PROVIDERS:-hetzner scaleway verda}"
+
+# All developer-scoped lookups share ONE login shell here: the `su -`
+# startup (profile → bashrc → nvm/cargo/opencode PATH hooks) is the slow
+# part, not the lookups themselves.
+as_dev() {
+  if [ "$(id -un)" = "$DEVBOX_USER" ]; then
+    bash -lc "$1" 2>/dev/null
+  else
+    su - "$DEVBOX_USER" -c "$1" 2>/dev/null
+  fi
+}
+
+# Pure bash substring — `tr ' ' '─'` would mangle multibyte chars, because
+# tr is byte-based in C locales.
+DASHES='────────────────────────────────────────────────────────────────────────────────'
+bar() { printf '%s' "${DASHES:0:$1}"; }
+row() { printf '  %-9s  %s\n' "$1" "$2"; }
+
+# One snapshot, one su: v_* lines for the toolchain, auth JSON after the
+# marker. `exit 0` keeps a missing opencode from failing the whole call.
+SNAPSHOT="$(as_dev '
+  printf "v_node=%s\n"     "$(node -v 2>/dev/null)"
+  printf "v_npm=%s\n"      "$(npm -v 2>/dev/null)"
+  printf "v_rustc=%s\n"    "$(rustc --version 2>/dev/null)"
+  printf "v_opencode=%s\n" "$(opencode --version 2>/dev/null)"
+  printf "@auth@\n"
+  opencode auth list --format json 2>/dev/null
+  exit 0
+')" || SNAPSHOT=''
+
+snap_field() { printf '%s\n' "$SNAPSHOT" | sed -n "s/^$1=//p" | head -n1; }
+
+node_ver="$(snap_field v_node)";   : "${node_ver:=n/a}"
+npm_ver="$(snap_field v_npm)";    : "${npm_ver:=n/a}"
+rustc_ver="$(snap_field v_rustc)"
+rustc_ver="${rustc_ver#rustc }"
+rustc_ver="$(printf '%s' "$rustc_ver" | cut -d' ' -f1)"
+: "${rustc_ver:=n/a}"
+opencode_ver="$(snap_field v_opencode)"
+opencode_ver="${opencode_ver#opencode }"
+: "${opencode_ver:=n/a}"
+
+auth_json="$(printf '%s\n' "$SNAPSHOT" | awk 'seen; /^@auth@$/ {seen=1}')"
+configured="(unknown — run: opencode auth list)"
+if [ "$opencode_ver" = "n/a" ]; then
+  configured="(opencode not installed)"
+elif command -v jq >/dev/null 2>&1 \
+     && printf '%s\n' "$auth_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  configured="$(printf '%s\n' "$auth_json" \
+    | jq -r '[ .[] | select((.connections // []) | length > 0) | .name ] | join(", ")')"
+  [ -n "$configured" ] || configured="(none yet)"
+fi
+
+. /etc/os-release
+kernel_rel="$(uname -r)"
+host_arch="$(uname -m)"
+up_since="$(uptime -p 2>/dev/null || uptime)"
+up_since="$(printf '%s' "$up_since" | cut -d, -f1-2)"
+load1=0.00; load2=0.00; load3=0.00
+read -r load1 load2 load3 _ < /proc/loadavg 2>/dev/null || true
+mem_line="$(free --si -h 2>/dev/null \
+  | awk '/^Mem:/ {t=$2; a=$7} /^Swap:/ {s=$2} END {printf "%s total · %s available · swap %s", t, a, s}')"
+disk_line="$(df -h / 2>/dev/null | awk 'NR==2 {printf "%s of %s used (%s)", $3, $2, $5}')"
+
+docker_ver="$(docker --version 2>/dev/null | sed 's/Docker version \([^,]*\).*/\1/')"
+docker_state="$(systemctl is-active docker 2>/dev/null)"
+docker_line='not installed'
+[ -n "$docker_ver" ] && docker_line="${docker_state:-inactive} · ${docker_ver}"
+if [ "$(id -u)" -eq 0 ]; then
+  ufw_state="$(ufw status 2>/dev/null | awk '/^Status:/ {print tolower($2)}')"
+  : "${ufw_state:=unknown}"
+else
+  ufw_state='(root only)'
+fi
+
+converged_line=''
+if [ -r /var/lib/devbox-setup/state ]; then
+  # shellcheck disable=SC1091  # root-written state, same trust as 90-finalize
+  . /var/lib/devbox-setup/state 2>/dev/null || true
+  [ -n "${converged_utc:-}" ] && converged_line="${converged_utc} · repo_ref ${repo_ref:-n/a}"
+fi
+
+TITLE="devbox · $(hostname 2>/dev/null || uname -n)"
+pad=$((72 - ${#TITLE}))
+[ "$pad" -ge 0 ] || pad=0
+printf '\n ─ %s ' "$TITLE"
+bar "$pad"
+printf '\n'
+row 'os'       "${PRETTY_NAME:-unknown} · ${host_arch} · kernel ${kernel_rel}"
+row 'uptime'   "${up_since} · load ${load1} ${load2} ${load3}"
+row 'mem'      "$mem_line"
+row 'disk'     "${disk_line:-n/a}"
+printf '\n'
+row 'tools'    "node ${node_ver} · npm ${npm_ver} · rustc ${rustc_ver} · opencode ${opencode_ver}"
+row 'docker'   "${docker_line} · ufw ${ufw_state}"
+[ -n "$converged_line" ] && row 'converged' "$converged_line"
+printf '\n'
+
+# opencode providers: which are live, then ready-to-paste commands for more.
+row 'providers' "$configured"
+label=add
+read -r -a new_providers <<< "$DEVBOX_PROVIDERS"
+for pr in "${new_providers[@]}"; do
+  [ -n "$pr" ] || continue
+  printf "  %-9s  su - %s -c 'opencode auth login %s'\n" "$label" "$DEVBOX_USER" "$pr"
+  label=''
+done
+printf "  %-9s  su - %s -c 'opencode auth login'  # interactive picker\n" '' "$DEVBOX_USER"
+row 'models'   "su - ${DEVBOX_USER} -c 'opencode models'  # after auth"
+
+printf '\n'
+row 'more'     'devbox-info · devbox-update (root) · /var/log/devbox-setup.log'
+row 'remember' 'ephemeral by design — push your work, then destroy this server.'
+printf '\n%s\n' "$(bar 75)"
+
+exit 0

@@ -42,7 +42,7 @@ Notes:
 ## 3. Verify (~3-4 minutes)
 
 ```bash
-ssh root@<SERVER_IP>
+ssh root@<SERVER_IP>         # login banner prints status + provider help
 cloud-init status --wait     # blocks until the setup chain has finished
 devbox-info                  # versions: node / cargo / opencode / docker
 ```
@@ -55,7 +55,7 @@ logged there, and `install.sh` is idempotent, so fix and re-run.
 ```bash
 su - developer        # dash = login shell → PATH has nvm, cargo, opencode
 cd ~
-opencode auth login   # first run only
+opencode auth login   # first run only — hetzner / scaleway / verda / …
 ```
 
 The `developer` user has no sudo; admin work happens as root.
