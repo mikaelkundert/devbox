@@ -1,0 +1,72 @@
+# UpCloud: devbox in ~4 minutes
+
+## 0. One-time: publish the repo
+
+```bash
+bin/set-repo OWNER/REPO main        # bake your repo URL into the bootstrap chain
+git add -A && git commit && git push  # repo must be public (cloud-init fetches raw URLs)
+```
+
+## 1. Prerequisites on your machine
+
+```bash
+upctl login    # authenticate the UpCloud CLI (API user with server-create rights)
+upctl zone list      # pick a zone, e.g. de-fra-1
+```
+
+## 2. Create the server
+
+```bash
+upctl server create \
+  --title devbox \
+  --hostname devbox \
+  --zone de-fra-1 \
+  --plan 2xCPU-4GB \
+  --os "Ubuntu Server 24.04 LTS" \
+  --username root \
+  --ssh-keys ~/.ssh/id_ed25519.pub \
+  --user-data "$(cat cloud-init/user-data.txt)"
+```
+
+Notes:
+
+- `--user-data` takes the script body — hence `"$(cat …)"`. Any plan /
+  CPU architecture works (the setup scripts are arch-agnostic); `2xCPU-4GB`
+  is just the example. Check `upctl server create --help` for current
+  plan/zone names and the `--ssh-keys` format on your upctl version.
+- Console alternative: Create server → *Delivery* → advanced/custom options →
+  **user data** field → paste the contents of `cloud-init/user-data.txt`.
+- Ubuntu 24.04 or 26.04 templates, both supported.
+
+## 3. Verify (~3-4 minutes)
+
+```bash
+ssh root@<SERVER_IP>
+cloud-init status --wait     # blocks until the setup chain has finished
+devbox-info                  # versions: node / cargo / opencode / docker
+```
+
+If something failed: `tail -100 /var/log/devbox-setup.log` — everything is
+logged there, and `install.sh` is idempotent, so fix and re-run.
+
+## 4. Work
+
+```bash
+su - developer        # dash = login shell → PATH has nvm, cargo, opencode
+cd ~
+opencode auth login   # first run only
+```
+
+The `developer` user has no sudo; admin work happens as root.
+
+## 5. Session over — destroy
+
+The box is disposable: push your work (git remotes, artifacts elsewhere)
+**before** tearing it down, then:
+
+```bash
+upctl server delete devbox     # by title (or UUID)
+upctl server list              # confirm gone
+```
+
+Nothing on the server is worth keeping — that is the design.

@@ -1,0 +1,60 @@
+#!/bin/bash
+# devbox-info — health & version report for this devbox.
+# Works as root or as the devbox user. Self-contained (no repo dependency).
+set -uo pipefail
+
+DEVBOX_USER="${DEVBOX_USER:-developer}"
+
+as_dev() {
+  if [ "$(id -un)" = "$DEVBOX_USER" ]; then
+    bash -lc "$1" 2>/dev/null
+  else
+    su - "$DEVBOX_USER" -c "$1" 2>/dev/null
+  fi
+}
+
+ver() {
+  local out
+  if out="$(as_dev "$1")" && [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  else
+    printf 'n/a\n'
+  fi
+}
+
+section() { printf '\n%s\n' "$1"; }
+
+. /etc/os-release
+
+section "── host ──────────────────────────────────────────────"
+printf 'os:         %s %s (%s)\n' "$ID" "$VERSION_ID" "$(uname -m)"
+printf 'kernel:     %s\n' "$(uname -r)"
+printf 'uptime:     %s\n' "$(uptime -p 2>/dev/null || uptime)"
+printf 'cpu:        %s vCPU\n' "$(nproc)"
+printf 'memory:     %s total, %s available\n' \
+  "$(free --si -h | awk '/^Mem:/ {print $2}')" "$(free --si -h | awk '/^Mem:/ {print $7}')"
+printf 'swap:       %s\n' "$(free --si -h | awk '/^Swap:/ {print $2}')"
+printf 'disk /:     %s used of %s\n' "$(df -h / | awk 'NR==2 {print $3}')" "$(df -h / | awk 'NR==2 {print $2}')"
+
+section "── toolchains (user: ${DEVBOX_USER}) ─────────────────"
+printf 'node:       %s\n' "$(ver 'node -v')"
+printf 'npm:        %s\n' "$(ver 'npm -v')"
+printf 'rustc:      %s\n' "$(ver 'rustc --version')"
+printf 'cargo:      %s\n' "$(ver 'cargo --version')"
+printf 'opencode:   %s\n' "$(ver 'opencode --version')"
+
+section "── system ────────────────────────────────────────────"
+DOCKER_VER="$(docker --version 2>/dev/null)"
+printf 'docker:     %s\n' "${DOCKER_VER:-n/a}"
+printf 'docker svc: %s\n' "$(systemctl is-active docker 2>/dev/null || echo unknown)"
+if [ "$(id -u)" -eq 0 ]; then
+  printf 'firewall:   %s\n' "$(ufw status 2>/dev/null | awk '/^Status:/ {print $2}')"
+else
+  printf 'firewall:   (run as root to see ufw status)\n'
+fi
+if [ -r /var/lib/devbox-setup/state ]; then
+  . /var/lib/devbox-setup/state 2>/dev/null || true
+  printf 'converged:  %s (repo_ref: %s)\n' "${converged_utc:-n/a}" "${repo_ref:-n/a}"
+fi
+
+printf '\nnote: this devbox is ephemeral — push your work, then destroy this server.\n'

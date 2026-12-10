@@ -1,0 +1,29 @@
+#!/bin/bash
+# set-repo — bake your public GitHub repository into the bootstrap chain.
+#
+#   bin/set-repo OWNER/REPO [branch]
+#
+# Rewrites cloud-init/user-data.txt (the `#include` URL) and the REPO_URL /
+# REPO_REF values in cloud-init/bootstrap.sh. Re-run any time to retarget.
+set -euo pipefail
+
+REPO="${1:-}"
+BRANCH="${2:-main}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+[ -n "$REPO" ] || { echo "usage: bin/set-repo OWNER/REPO [branch]   e.g. bin/set-repo alice/devbox-setup main"; exit 1; }
+[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "ERROR: '${REPO}' is not OWNER/REPO"; exit 1; }
+[[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "ERROR: '${BRANCH}' is not a valid branch/ref name"; exit 1; }
+
+printf '#include\nhttps://raw.githubusercontent.com/%s/%s/cloud-init/bootstrap.sh\n' "$REPO" "$BRANCH" > "$ROOT/cloud-init/user-data.txt"
+
+sed -i \
+  -e "s#^REPO_URL=.*#REPO_URL=\"https://github.com/${REPO}.git\"#" \
+  -e "s#^REPO_REF=.*#REPO_REF=\"${BRANCH}\"#" \
+  "$ROOT/cloud-init/bootstrap.sh"
+
+echo "OK — cloud-init/user-data.txt and cloud-init/bootstrap.sh now target:"
+echo "  https://github.com/${REPO}  (ref: ${BRANCH})"
+echo
+echo "Next: git add -A && git commit && git push   (the repo must be public so cloud-init can fetch it)"
+echo "Then paste cloud-init/user-data.txt as user data when creating a server — see docs/."

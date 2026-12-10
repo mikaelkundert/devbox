@@ -1,0 +1,40 @@
+#!/bin/bash
+# devbox-update — bring the whole box up to date (apt, rust, node, opencode).
+# Run as root: ssh as root, then `devbox-update`.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+DEVBOX_USER="${DEVBOX_USER:-developer}"
+NODE_MAJOR="${NODE_MAJOR:-24}"
+
+log() { printf '[devbox-update] %s\n' "$*"; }
+
+[ "$(id -u)" -eq 0 ] || { echo "ERROR: run as root (ssh as root)"; exit 1; }
+
+log "apt: update + upgrade + autoremove…"
+apt-get update -y
+apt-get upgrade -y
+apt-get autoremove -y
+
+log "rust toolchain…"
+if su - "$DEVBOX_USER" -c 'command -v rustup >/dev/null 2>&1'; then
+  su - "$DEVBOX_USER" -c 'rustup update'
+else
+  log "rustup not present — skipped"
+fi
+
+log "node ${NODE_MAJOR} via nvm…"
+if su - "$DEVBOX_USER" -c '[ -s "$HOME/.nvm/nvm.sh" ]'; then
+  su - "$DEVBOX_USER" -c "source ~/.nvm/nvm.sh && nvm install ${NODE_MAJOR} && nvm alias default ${NODE_MAJOR}"
+else
+  log "nvm not present — skipped"
+fi
+
+log "opencode…"
+if su - "$DEVBOX_USER" -c 'command -v opencode >/dev/null 2>&1'; then
+  su - "$DEVBOX_USER" -c 'opencode upgrade' || log "opencode upgrade reported an error — check manually"
+else
+  log "opencode not present — skipped"
+fi
+
+log "done — run devbox-info for the current state"

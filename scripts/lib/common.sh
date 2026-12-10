@@ -1,0 +1,76 @@
+#!/bin/bash
+# Shared helpers and tuning knobs for devbox-setup modules.
+# Sourced by scripts/install.sh and by every module in scripts/modules/.
+set -euo pipefail
+
+# ── Tuning knobs (overridable via environment) ──────────────────────────────
+DEVBOX_USER="${DEVBOX_USER:-developer}"   # the non-root work account
+DEVBOX_TEST_MODE="${DEVBOX_TEST_MODE:-0}" # 1 = container-friendly: skip swap/ufw/docker
+NVM_VERSION="${NVM_VERSION:-v0.41.0}"     # https://github.com/nvm-sh/nvm releases
+NODE_MAJOR="${NODE_MAJOR:-24}"            # Node.js major (24 = active LTS as of 2026-12)
+SWAP_SIZE="${SWAP_SIZE:-4G}"              # swapfile size, e.g. 2G / 4G
+
+# ── Well-known paths ────────────────────────────────────────────────────────
+DEVBOX_STATE_DIR="/var/lib/devbox-setup"
+DEVBOX_LOG="/var/log/devbox-setup.log"
+
+log() { printf '[devbox-setup] %s\n' "$*"; }
+die() { printf '[devbox-setup] ERROR: %s\n' "$*" >&2; exit 1; }
+
+require_root() {
+  [ "$(id -u)" -eq 0 ] || die "must run as root (ssh as root, or sudo -i)"
+}
+
+# os_field VERSION_ID — read a field from /etc/os-release.
+os_field() {
+  grep "^${1}=" /etc/os-release | head -n1 | cut -d= -f2- | tr -d '"'
+}
+
+skip_in_test() {
+  [ "$DEVBOX_TEST_MODE" = "1" ]
+}
+
+# apt can be briefly locked by unattended-upgrades right after boot; retry.
+apt_update() {
+  local attempt
+  for attempt in 1 2 3; do
+    if apt-get update -y; then return 0; fi
+    log "apt-get update failed (attempt ${attempt}/3), retrying in 30s…"
+    sleep 30
+  done
+  die "apt-get update kept failing"
+}
+
+apt_install() {
+  local attempt
+  for attempt in 1 2 3; do
+    if apt-get install -y --no-install-recommends "$@"; then return 0; fi
+    log "apt-get install failed (attempt ${attempt}/3), retrying in 30s…"
+    sleep 30
+  done
+  die "apt-get install kept failing: $*"
+}
+
+# Run a command string as the devbox user through a login shell, so that the
+# ~/.profile → ~/.bashrc chain loads (nvm, cargo, opencode PATH lines).
+run_as_developer() {
+  su - "$DEVBOX_USER" -c "$1"
+}
+
+developer_home() {
+  getent passwd "$DEVBOX_USER" | cut -d: -f6
+}
+
+# write_state "<summary>" — record convergence facts for MOTD / devbox-info.
+write_state() {
+  mkdir -p "$DEVBOX_STATE_DIR"
+  {
+    printf 'converged_utc=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf 'arch=%s\n' "$(uname -m)"
+    printf 'os=%s %s\n' "$(os_field ID)" "$(os_field VERSION_ID)"
+    if command -v git >/dev/null 2>&1; then
+      printf 'repo_ref=%s\n' "$(git -C /opt/devbox-setup rev-parse --short HEAD 2>/dev/null || echo n/a)"
+    fi
+    printf "summary='%s'\n" "$1"
+  } > "${DEVBOX_STATE_DIR}/state"
+}

@@ -1,0 +1,71 @@
+# Hetzner: devbox in ~4 minutes
+
+## 0. One-time: publish the repo
+
+```bash
+bin/set-repo OWNER/REPO main        # bake your repo URL into the bootstrap chain
+git add -A && git commit && git push  # repo must be public (cloud-init fetches raw URLs)
+```
+
+## 1. Prerequisites on your machine
+
+```bash
+hcloud context create my-project          # or: export HCLOUD_TOKEN=…
+hcloud ssh-key create --name mykey \
+  --public-key-from-file ~/.ssh/id_ed25519.pub   # skip if the key already exists
+```
+
+## 2. Create the server
+
+```bash
+hcloud server create \
+  --name devbox \
+  --type cax11 \
+  --image ubuntu-24.04 \
+  --location fsn1 \
+  --ssh-key mykey \
+  --user-data-from-file cloud-init/user-data.txt
+```
+
+Notes:
+
+- **Any `--type` works on any CPU architecture** — `cax*` (ARM64), `cx*` /
+  `cpx*` (x86) — the setup scripts are arch-agnostic. `cax11` is just the
+  2 vCPU / 4 GiB example.
+- `--image ubuntu-24.04` or `--image ubuntu-26.04`, both supported.
+- Console alternative: Cloud Console → New server → *Cloud config* field →
+  paste the contents of `cloud-init/user-data.txt`.
+- `--user-data-from-file -` also accepts stdin.
+
+## 3. Verify (~3-4 minutes)
+
+```bash
+ssh root@<SERVER_IP>
+cloud-init status --wait     # blocks until the setup chain has finished
+devbox-info                  # versions: node / cargo / opencode / docker
+```
+
+If something failed: `tail -100 /var/log/devbox-setup.log` — everything is
+logged there, and `install.sh` is idempotent, so fix and re-run.
+
+## 4. Work
+
+```bash
+su - developer        # dash = login shell → PATH has nvm, cargo, opencode
+cd ~
+opencode auth login   # first run only
+```
+
+The `developer` user has no sudo; admin work happens as root.
+
+## 5. Session over — destroy
+
+The box is disposable: push your work (git remotes, artifacts elsewhere)
+**before** tearing it down, then:
+
+```bash
+hcloud server delete devbox
+hcloud server list          # confirm gone
+```
+
+Nothing on the server is worth keeping — that is the design.
