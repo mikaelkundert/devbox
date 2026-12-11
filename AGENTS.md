@@ -35,7 +35,8 @@ bin/set-repo OWNER/REPO [branch]        # retarget the bootstrap chain (run from
 The container test runs `install.sh` twice — the second run must pass as a
 no-op. It sets `DEVBOX_TEST_MODE=1`, which makes the swap/ufw/docker modules
 skip; anything that cannot run in a container must guard itself with
-`skip_in_test`.
+`skip_in_test`. It also asserts the written state summary carries real tool
+versions — a tool only visible to interactive shells degrades to `n/a` there.
 
 ## How it fits together
 

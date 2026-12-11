@@ -8,6 +8,9 @@
 # exercises the arm64 path on an arm64 machine. DEVBOX_TEST_MODE=1 makes the
 # swap/ufw/docker modules no-ops (they cannot run in containers).
 # install.sh runs TWICE — the second run must pass cleanly (idempotency).
+# The state file must also carry REAL tool versions: a tool that a scripted
+# (non-interactive) login shell cannot see degrades to "n/a" there — an
+# existence-only state check once let exactly that slip through.
 set -euo pipefail
 
 IMAGE="${1:-ubuntu:26.04}"
@@ -26,5 +29,19 @@ docker run --rm -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -c '
   echo "== second run — must be a clean no-op =="
   bash scripts/install.sh
   test -f /var/lib/devbox-setup/state
-  echo "== PASS: two clean runs, state marker present =="
+  SUMMARY="$(grep "^summary=" /var/lib/devbox-setup/state || true)"
+  echo "state summary: ${SUMMARY:-<missing>}"
+  # The state file quotes the value: summary='node=v…' — the ? glob
+  # swallows the opening quote, so no nested single quotes are needed
+  # inside this (already single-quoted) bash -c block.
+  case "$SUMMARY" in
+    *n/a*)
+      echo "FAIL: a tool degraded to n/a in the state summary" >&2
+      exit 1 ;;
+    "summary="?node=v*" npm="*" rustc="*" cargo="*" opencode="*)
+      echo "== PASS: two clean runs, real tool versions in state ==" ;;
+    *)
+      echo "FAIL: state summary lacks expected version fields" >&2
+      exit 1 ;;
+  esac
 '

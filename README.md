@@ -155,7 +155,8 @@ test/run-in-docker.sh ubuntu:26.10   # experiments only — not a supported targ
 ```
 
 Runs `install.sh` twice inside a container — the second run must be a clean
-no-op (idempotency check).
+no-op (idempotency check), and the written state summary must carry real tool
+versions, not `n/a` placeholders.
 
 ## Troubleshooting
 
