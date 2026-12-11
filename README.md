@@ -164,7 +164,9 @@ no-op (idempotency check).
 - **No cloud-init / manual box**: bootstrap directly
   `curl -fsSL https://raw.githubusercontent.com/<OWNER>/<REPO>/main/cloud-init/bootstrap.sh | bash`
 - **`su developer` has no node/cargo**: use `su - developer` — the dash makes
-  it a login shell, which is what loads the PATH hooks.
+  it a login shell, which is what loads the PATH hooks (they also live in
+  `~developer/.profile`, so even non-interactive login shells — cloud-init,
+  `su - developer -c`, the banner — see them).
 - **Half-finished first boot**: everything is idempotent — re-run
   `bash /opt/devbox-setup/scripts/install.sh` as root.
 

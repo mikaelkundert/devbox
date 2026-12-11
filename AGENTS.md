@@ -78,6 +78,11 @@ writes /var/lib/devbox-setup/state.
 
 - `su - developer` needs the dash — only a login shell loads the
   nvm/cargo/opencode PATH hooks. `su developer` silently looks broken.
+  Even with the dash, a NON-interactive login shell (`su - developer -c …`,
+  `bash -lc …`, what `run_as_developer` and the banner/info utilities use)
+  returns from Ubuntu's stock ~/.bashrc before the bottom-of-file hooks —
+  the modules therefore also mirror their hooks into ~/.profile, which
+  every login shell sources in full.
 - apt can be briefly locked by unattended-upgrades right after boot — that is
   why the retry-wrapped helpers exist.
 - The bootstrap chain fetches from the **published GitHub main branch**: changes

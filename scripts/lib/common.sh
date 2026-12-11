@@ -51,8 +51,13 @@ apt_install() {
   die "apt-get install kept failing: $*"
 }
 
-# Run a command string as the devbox user through a login shell, so that the
-# ~/.profile → ~/.bashrc chain loads (nvm, cargo, opencode PATH lines).
+# Run a command string as the devbox user through a login shell.
+#
+# `su - … -c` is a NON-interactive login shell: Ubuntu's stock ~/.bashrc
+# returns before the bottom-of-file PATH hooks (nvm, cargo, opencode), so
+# bare `node`/`cargo`/`opencode` only resolve here thanks to the modules
+# mirroring those hooks into ~/.profile — the one init file every login
+# shell sources in full.
 run_as_developer() {
   su - "$DEVBOX_USER" -c "$1"
 }
