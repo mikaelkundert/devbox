@@ -1,0 +1,22 @@
+#!/bin/sh
+# Pre-commit hook: block commits with placeholder OWNER/REPO in bootstrap chain
+
+# Check cloud-init/bootstrap.sh for OWNER/REPO placeholder in REPO_URL or REPO_REF values
+# Only check assignment lines, not comments or other code
+if grep -E '^(REPO_URL|REPO_REF)=' cloud-init/bootstrap.sh 2>/dev/null | grep -q 'OWNER/REPO'; then
+  echo "ERROR: cloud-init/bootstrap.sh still contains OWNER/REPO placeholder in REPO_URL or REPO_REF."
+  echo "Run: bin/set-repo OWNER/REPO [branch]"
+  echo "Then re-stage the modified files and commit again."
+  exit 1
+fi
+
+# Check cloud-init/user-data.txt for OWNER/REPO placeholder in #include URL
+# The file should contain only: #include followed by a URL
+if grep -q 'OWNER/REPO' cloud-init/user-data.txt 2>/dev/null; then
+  echo "ERROR: cloud-init/user-data.txt still contains OWNER/REPO placeholder in the #include URL."
+  echo "Run: bin/set-repo OWNER/REPO [branch]"
+  echo "Then re-stage the modified files and commit again."
+  exit 1
+fi
+
+exit 0
