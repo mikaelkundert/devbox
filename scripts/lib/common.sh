@@ -8,7 +8,7 @@ DEVBOX_USER="${DEVBOX_USER:-developer}"   # the non-root work account
 DEVBOX_TEST_MODE="${DEVBOX_TEST_MODE:-0}" # 1 = container-friendly: skip swap/ufw/docker
 NVM_VERSION="${NVM_VERSION:-v0.41.0}"     # https://github.com/nvm-sh/nvm releases
 NODE_MAJOR="${NODE_MAJOR:-24}"            # Node.js major (24 = active LTS as of 2026-12)
-SWAP_SIZE="${SWAP_SIZE:-4G}"              # swapfile size, e.g. 2G / 4G
+SWAP_SIZE="${SWAP_SIZE:-4G}"              # swapfile size, e.g. 2G / 4G; 0/none = disable
 
 # ── Well-known paths ────────────────────────────────────────────────────────
 DEVBOX_STATE_DIR="/var/lib/devbox-setup"
@@ -28,6 +28,19 @@ os_field() {
 
 skip_in_test() {
   [ "$DEVBOX_TEST_MODE" = "1" ]
+}
+
+# in_container — true when running inside any container (lxc, docker, …).
+# Swap, vm.* sysctls and netfilter are host-kernel-global state: a container
+# cannot (and should not) manage them — its host owns swap and the network
+# boundary. systemd-detect-virt ships with systemd on every Ubuntu image;
+# /.dockerenv covers plain docker where PID 1 carries no tag; the
+# /proc/1/environ grep is the dependency-free fallback (LXC and systemd
+# containers tag PID 1's environment with container=…).
+in_container() {
+  systemd-detect-virt --container >/dev/null 2>&1 \
+    || [ -e /.dockerenv ] \
+    || grep -aq 'container=' /proc/1/environ 2>/dev/null
 }
 
 # apt can be briefly locked by unattended-upgrades right after boot; retry.

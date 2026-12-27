@@ -57,12 +57,14 @@ writes /var/lib/devbox-setup/state.
 - **Use the shared helpers** in scripts/lib/common.sh — `log`, `die`,
   `require_root`, `apt_update`/`apt_install` (they retry apt-lock races),
   `run_as_developer`, `developer_home`, `os_field`, `skip_in_test`,
-  `write_state`. Do not reimplement them or call raw `apt-get` in modules.
+  `in_container` (true inside lxc/docker/… — modules that touch
+  host-kernel-global state self-skip with it), `write_state`. Do not
+  reimplement them or call raw `apt-get` in modules.
 - **Knobs are environment-overridable** and read via `${VAR:-default}`:
-  DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE and DEVBOX_TEST_MODE in
-  common.sh; DEVBOX_FORCE_OS in 00-preflight; DEVBOX_PROVIDERS in
-  bin/devbox-banner (login-banner provider hints). No hardcoded versions
-  inside modules.
+  DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE (0 = disable) and
+  DEVBOX_TEST_MODE in common.sh; DEVBOX_FORCE_OS in 00-preflight;
+  DEVBOX_PROVIDERS in bin/devbox-banner (login-banner provider hints).
+  No hardcoded versions inside modules.
 - **bin/** holds standalone day-2 utilities: devbox-info and devbox-banner
   (read-only, any user), devbox-update (root).
   Self-contained scripts with the same strict-bash header and their own

@@ -33,7 +33,7 @@ the only supported version.
 | Rust | rustup stable + rustfmt + clippy, as developer | `~developer/.rustup`, `~developer/.cargo` | `rustup update` / `devbox-update` |
 | Docker CE | official apt repo (any arch) | system | apt / `devbox-update` |
 | Dev CLI basics | apt: build-essential, pkg-config, libssl-dev, ripgrep, fd, jq, fzf, tmux, htop, … | system | apt |
-| Swap | 4 GiB `/swapfile` (tunable) | system | — |
+| Swap | 4 GiB `/swapfile` (tunable; VMs only — containers use host swap) | system | — |
 | Firewall | ufw: deny incoming, allow OpenSSH only | system | `ufw allow` / `ufw delete allow` |
 | Home backups | borg → Storage Box (SSH :23); wizard in `devbox-backup` | `~developer/.config/devbox-backup` | `devbox-backup wizard` |
 | Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` (stock MOTD noise disabled) | system | re-run `install.sh` |
@@ -178,7 +178,7 @@ Environment variables (set before running `install.sh`, or edit
 | `DEVBOX_USER` | `developer` | work account name |
 | `NODE_MAJOR` | `24` | Node.js major installed via nvm |
 | `NVM_VERSION` | `v0.41.0` | pinned nvm release |
-| `SWAP_SIZE` | `4G` | swapfile size |
+| `SWAP_SIZE` | `4G` | swapfile size (0 = disable) |
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
 | `DEVBOX_TEST_MODE` | `0` | container-friendly: skip swap/ufw/docker |
 | `DEVBOX_PROVIDERS` | `hetzner scaleway verda` | provider ids shown in the login banner's auth hints (read by `devbox-banner`) |
