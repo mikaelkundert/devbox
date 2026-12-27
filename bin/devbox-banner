@@ -18,6 +18,9 @@ DEVBOX_USER="${DEVBOX_USER:-developer}"
 # other provider is reachable via the bare interactive-picker line below.
 DEVBOX_PROVIDERS="${DEVBOX_PROVIDERS:-hetzner scaleway verda}"
 
+# Backups older than this many days render as OVERDUE in the backups row.
+DEVBOX_BACKUP_STALE_DAYS="${DEVBOX_BACKUP_STALE_DAYS:-7}"
+
 # All developer-scoped lookups share ONE login shell here: the `su -`
 # startup (profile → bashrc → nvm/cargo/opencode PATH hooks) is the slow
 # part, not the lookups themselves.
@@ -37,11 +40,16 @@ row() { printf '  %-9s  %s\n' "$1" "$2"; }
 
 # One snapshot, one su: v_* lines for the toolchain, auth JSON after the
 # marker. `exit 0` keeps a missing opencode from failing the whole call.
+# Backup probes: config existence + the status file the backup tools
+# maintain — strictly local facts, so the banner never touches the
+# storage box (logins must stay fast and offline-proof).
 SNAPSHOT="$(as_dev '
   printf "v_node=%s\n"     "$(node -v 2>/dev/null)"
   printf "v_npm=%s\n"      "$(npm -v 2>/dev/null)"
   printf "v_rustc=%s\n"    "$(rustc --version 2>/dev/null)"
   printf "v_opencode=%s\n" "$(opencode --version 2>/dev/null)"
+  if [ -f "$HOME/.config/devbox-backup/config" ]; then printf "v_bkcfg=yes\n"; else printf "v_bkcfg=no\n"; fi
+  sed -n "s/^profile=/v_bkprofile=/p; s/^last_backup_utc=/v_bklast=/p" "$HOME/.config/devbox-backup/status" 2>/dev/null || true
   printf "@auth@\n"
   opencode auth list --format json 2>/dev/null
   exit 0
@@ -126,6 +134,42 @@ for pr in "${new_providers[@]}"; do
 done
 printf "  %-9s  su - %s -c 'opencode auth login'  # interactive picker\n" '' "$DEVBOX_USER"
 row 'models'   "su - ${DEVBOX_USER} -c 'opencode models'  # after auth"
+
+# ── backups ───────────────────────────────────────────────────────────────
+# Local facts only (config existence + the status file the tools maintain):
+# the banner must never talk to the storage box — logins stay fast and
+# offline-proof. Fresh boxes get the ready-to-paste commands; configured
+# boxes get the age of their last backup.
+bk_cfg="$(snap_field v_bkcfg)"
+: "${bk_cfg:=no}"
+if [ "$bk_cfg" = 'yes' ]; then
+  bk_profile="$(snap_field v_bkprofile)"
+  : "${bk_profile:=?}"
+  bk_last="$(snap_field v_bklast)"
+  if [ -n "$bk_last" ]; then
+    bk_now="$(date -u +%s)"
+    bk_then="$(date -u -d "$bk_last" +%s 2>/dev/null || printf '%s' "$bk_now")"
+    bk_days=$(( (bk_now - bk_then) / 86400 ))
+    if [ "$bk_days" -lt 0 ]; then bk_days=0; fi
+    if [ "$bk_days" -ge "$DEVBOX_BACKUP_STALE_DAYS" ]; then
+      bk_line="profile ${bk_profile} · last backup ${bk_last} — OVERDUE (${bk_days}d)"
+    elif [ "$bk_days" -eq 0 ]; then
+      bk_line="profile ${bk_profile} · last backup ${bk_last} (today) · devbox-backup / devbox-restore"
+    else
+      bk_line="profile ${bk_profile} · last backup ${bk_last} (${bk_days}d ago) · devbox-backup / devbox-restore"
+    fi
+  else
+    bk_line="configured (profile ${bk_profile}) · no backup yet — run: devbox-backup"
+  fi
+else
+  bk_line='not set up yet — this box is ephemeral until backed up:'
+fi
+printf '\n'
+row 'backups' "$bk_line"
+if [ "$bk_cfg" != 'yes' ]; then
+  printf "  %-9s  su - %s -c 'devbox-backup'   # wizard: storage box + first backup\n" 'backup' "$DEVBOX_USER"
+  printf "  %-9s  su - %s -c 'devbox-restore'  # pull a previous box's home back\n" 'restore' "$DEVBOX_USER"
+fi
 
 printf '\n'
 row 'more'     'devbox-info · devbox-update (root) · /var/log/devbox-setup.log'

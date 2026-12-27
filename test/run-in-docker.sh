@@ -44,4 +44,11 @@ docker run --rm -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -c '
       echo "FAIL: state summary lacks expected version fields" >&2
       exit 1 ;;
   esac
+  # Backup toolchain: binaries plus the day-2 utilities (fresh boxes must
+  # advertise working commands, so their presence is part of convergence).
+  command -v borg >/dev/null
+  command -v sshpass >/dev/null
+  command -v devbox-backup >/dev/null
+  command -v devbox-restore >/dev/null
+  echo "== PASS: backup tooling present (borg, sshpass, devbox-backup, devbox-restore) =="
 '

@@ -35,6 +35,7 @@ the only supported version.
 | Dev CLI basics | apt: build-essential, pkg-config, libssl-dev, ripgrep, fd, jq, fzf, tmux, htop, … | system | apt |
 | Swap | 4 GiB `/swapfile` (tunable) | system | — |
 | Firewall | ufw: deny incoming, allow OpenSSH only | system | `ufw allow` / `ufw delete allow` |
+| Home backups | borg → Storage Box (SSH :23); wizard in `devbox-backup` | `~developer/.config/devbox-backup` | `devbox-backup wizard` |
 | Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` (stock MOTD noise disabled) | system | re-run `install.sh` |
 | Patching | unattended-upgrades (security only) | system | — |
 
@@ -57,7 +58,8 @@ scripts/install.sh                                             (fail-fast, logs 
         │  modules in order — each idempotent:
         │  00 preflight → 10 base packages → 15 swap → 20 user
         │  → 25 firewall → 26 docker → 30 nodejs → 40 rust
-        │  → 50 opencode → 90 finalize (unattended-upgrades, login banner, state)
+        │  → 50 opencode → 55 backup (borg + sshpass)
+        │  → 90 finalize (unattended-upgrades, login banner, state)
         ▼
 ready:  ssh root@IP  →  devbox-info  →  su - developer
 ```
@@ -91,6 +93,8 @@ opencode auth login     # first-run auth — hetzner / scaleway / verda / …
 | `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date, configured opencode providers |
 | `devbox-banner` | any | the login banner on demand: host facts, toolchains, docker/ufw, opencode providers + help |
 | `devbox-update` | root | apt upgrade + `rustup update` + nvm node bump + `opencode upgrade` |
+| `devbox-backup` | user | wizard → borg backup of `$HOME` to a Storage Box (SSH :23); also `list` / `status` / `prune` |
+| `devbox-restore` | user | fresh-box wizard → archive picker → merge into `$HOME` (or `--dest` staging, `--dry-run` preview) |
 
 ```bash
 ufw allow 8080/tcp          # open 8080 to the world (as root)
@@ -101,6 +105,38 @@ Firewall changes are plain `ufw` — simple enough that no wrapper is needed.
 SSH stays reachable through the `OpenSSH` rule `25-firewall` adds, so don't
 remove that one. One caveat: `docker run -p` publishes ports through
 Docker's own iptables rules and bypasses ufw entirely.
+
+## Backups (`devbox-backup` → Storage Box)
+
+`devbox-backup` protects the one thing a disposable box cannot reproduce:
+`/home/developer` — projects, opencode sessions and configs, credentials,
+dotfiles. Backups are borg archives on a **Hetzner Storage Box over SSH,
+port 23** (WebDAV cannot host a borg repository — no real locking means
+corruption — so SSH is the transport, not a fallback).
+
+- **First run is a wizard** (`su - developer -c 'devbox-backup'`): asks for
+  the box host, account and password — the password is used once to install
+  a generated SSH key via Hetzner's `install-ssh-key`, then discarded. The
+  repository passphrase (**cannot be recovered**) and the endpoint stay in
+  `~/.config/devbox-backup/config`, mode 600.
+- **The profile is the box identity, not the hostname.** Repositories live at
+  `./devbox/<profile>` on the storage box. Reinit a box → answer the wizard
+  with the same profile → backups resume in the old repository (attach,
+  never re-init). Separate boxes use separate profiles.
+- **Restores merge into `$HOME` by default** behind a typed confirmation
+  (`su - developer -c 'devbox-restore'`); `--dest` stages into a directory
+  for cherry-picking conflicted homes, `--dry-run` previews. When the archive
+  predates the current provisioning, re-running `install.sh` re-arms the
+  PATH hooks afterwards.
+- **Version-pinned toolchains are excluded** (`~/.nvm`, `~/.rustup`,
+  `~/.cargo/registry`, `~/.opencode/bin`, caches, `node_modules`, `target/`,
+  `.venv`, `__pycache__`) — restoring those would resurrect stale tools over
+  fresh ones. Instead, tiny manifests of npm/cargo globals are captured to
+  `~/.config/devbox-backup/manifests/` for reinstallation after a restore.
+- Retention: 7 daily / 4 weekly / 6 monthly via `devbox-backup prune`.
+
+The login banner shows backup state — set-up commands on a fresh box, or the
+age of the last backup. Full runbook: **docs/backup.md**.
 
 ## Login banner
 
@@ -114,10 +150,13 @@ Every SSH login (root, by design) prints a status banner before the prompt;
 - opencode providers — which have stored credentials, plus ready-to-paste
   `opencode auth login <provider>` commands (default hints: Hetzner,
   Scaleway, Verda — every other provider is on the interactive picker)
+- backup status — on fresh boxes ready-to-paste `devbox-backup` /
+  `devbox-restore` commands; once configured, the profile and the age of the
+  last backup (OVERDUE when older than `DEVBOX_BACKUP_STALE_DAYS`, default 7)
 
 `90-finalize` silences Ubuntu's stock MOTD noise (motd-news, help text, ESM
 blurbs, landscape graph, header) and keeps update counts and reboot notices;
-the hint list is the `DEVBOX_PROVIDERS` knob.
+the provider hint list is the `DEVBOX_PROVIDERS` knob.
 
 ## Converging an existing box
 
@@ -143,6 +182,7 @@ Environment variables (set before running `install.sh`, or edit
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
 | `DEVBOX_TEST_MODE` | `0` | container-friendly: skip swap/ufw/docker |
 | `DEVBOX_PROVIDERS` | `hetzner scaleway verda` | provider ids shown in the login banner's auth hints (read by `devbox-banner`) |
+| `DEVBOX_BACKUP_STALE_DAYS` | `7` | login banner: backup age in days counted as OVERDUE (read by `devbox-banner`; the wizard's own knobs live in `devbox-backup help`) |
 
 ## Testing without a server
 
@@ -167,13 +207,18 @@ versions, not `n/a` placeholders.
   `su - developer -c`, the banner — see them).
 - **Half-finished first boot**: everything is idempotent — re-run
   `bash /opt/devbox-setup/scripts/install.sh` as root.
+- **Backups**: `su - developer -c 'devbox-backup status'`; the wizard
+  translates the common Hetzner Console mistakes (SSH support disabled,
+  wrong sub-account name, remote-path mismatch). Full runbook:
+  `docs/backup.md`.
 
 ## Repository layout
 
 ```
 cloud-init/   user-data.txt (what you paste), bootstrap.sh (first-boot entry)
 scripts/      install.sh + lib/common.sh (knobs, helpers) + modules/ (numbered, ordered)
-bin/          set-repo (repo targeting), devbox-info, devbox-banner, devbox-update (day-2 utilities)
-docs/         hetzner.md, upcloud.md — create/verify/destroy runbooks
+bin/          set-repo (repo targeting); devbox-info, devbox-banner, devbox-update,
+              devbox-backup, devbox-restore (day-2 utilities)
+docs/         hetzner.md, upcloud.md (create/verify/destroy), backup.md (backup runbook)
 test/         run-in-docker.sh — container idempotency test
 ```
