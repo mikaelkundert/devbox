@@ -1,9 +1,12 @@
 #!/bin/bash
 # devbox-banner — the at-a-glance status banner shown at login.
-# pam_motd runs /etc/update-motd.d/99-devbox (written by 90-finalize), which
-# execs this script; it also works called by hand as root or as the devbox
-# user. Self-contained like devbox-info: missing tools degrade to "n/a" and
-# the script always exits 0 — it must never wedge a login shell.
+# Three ways it gets run: pam_motd execs /etc/update-motd.d/99-devbox
+# (written by 90-finalize) on every real login; the guarded hook that
+# 90-finalize appends to /etc/bash.bashrc runs it under `lxc exec -- bash`
+# (no PAM there, so the MOTD path can't work); and it can be called by hand
+# as root or as the devbox user. Self-contained like devbox-info: missing
+# tools degrade to "n/a" and the script always exits 0 — it must never wedge
+# a login shell.
 set -uo pipefail
 
 # pam_motd may run us with no UTF-8 locale (root/console logins): bash then

@@ -63,6 +63,13 @@ devbox-info                   # versions + host facts + opencode providers
 free -h                       # swap 0B is expected here — host-managed
 ```
 
+The banner prints because finalize hooks it into `/etc/bash.bashrc`: `lxc
+exec` has no PAM, so the MOTD path can't run — bash there is an interactive
+non-login shell, which is the shell class that sources that file. The hook
+self-suppresses on nesting, inside SSH sessions and inside tmux. Going
+straight to `lxc exec devbox -- su - developer` skips it (a login shell
+never sources the file) — run `devbox-banner` there on demand.
+
 If something failed: `tail -100 /var/log/devbox-setup.log` — everything is
 logged there, and `install.sh` is idempotent, so fix and re-run.
 

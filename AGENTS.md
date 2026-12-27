@@ -49,8 +49,10 @@ boot: apt git+ca-certificates, clone this repo to /opt/devbox-setup) →
 scripts/install.sh (sources lib/common.sh, logs to /var/log/devbox-setup.log,
 runs modules in lexical order) → scripts/modules/NN-*.sh → 90-finalize
 installs bin/devbox-* to /usr/local/bin, slims Ubuntu's stock MOTD, points
-/etc/update-motd.d/99-devbox at devbox-banner (the login status banner), and
-writes /var/lib/devbox-setup/state.
+/etc/update-motd.d/99-devbox at devbox-banner (the login status banner),
+appends a guarded banner hook to /etc/bash.bashrc (lxc exec shells have no
+PAM, so only the bashrc path reaches them), and writes
+/var/lib/devbox-setup/state.
 
 ## Conventions
 
@@ -67,7 +69,9 @@ writes /var/lib/devbox-setup/state.
 - **Knobs are environment-overridable** and read via `${VAR:-default}`:
   DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE (0 = disable) and
   DEVBOX_TEST_MODE in common.sh; DEVBOX_FORCE_OS in 00-preflight;
-  DEVBOX_PROVIDERS in bin/devbox-banner (login-banner provider hints).
+  DEVBOX_PROVIDERS in bin/devbox-banner (login-banner provider hints);
+  DEVBOX_BANNER_IN_SHELL/DEVBOX_BANNER_SHOWN in the /etc/bash.bashrc hook
+  90-finalize appends (lxc-exec banner off/silent).
   No hardcoded versions inside modules.
 - **bin/** holds standalone day-2 utilities: devbox-info and devbox-banner
   (read-only, any user), devbox-update (root).

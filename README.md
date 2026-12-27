@@ -37,7 +37,7 @@ the only supported version.
 | Swap | 4 GiB `/swapfile` (tunable; VMs only — containers use host swap) | system | — |
 | Firewall | ufw: deny incoming, allow OpenSSH only | system | `ufw allow` / `ufw delete allow` |
 | Home backups | borg → Storage Box (SSH :23); wizard in `devbox-backup` | `~developer/.config/devbox-backup` | `devbox-backup wizard` |
-| Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` (stock MOTD noise disabled) | system | re-run `install.sh` |
+| Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` + a guarded `/etc/bash.bashrc` hook for `lxc exec` shells (stock MOTD noise disabled) | system | re-run `install.sh` |
 | Patching | unattended-upgrades (security only) | system | — |
 
 The `developer` user: uid/gid 1000 on fresh boxes, `/bin/bash`, member of
@@ -142,8 +142,12 @@ age of the last backup. Full runbook: **docs/backup.md**.
 
 ## Login banner
 
-Every SSH login (root, by design) prints a status banner before the prompt;
-`devbox-banner` re-renders it on demand, as any user:
+Every SSH login (root, by design) prints a status banner before the prompt —
+and so does `lxc exec devbox -- bash`: `lxc exec` bypasses PAM (no
+`pam_motd`), so finalize hooks the banner into `/etc/bash.bashrc`, the file
+bash sources for interactive non-login shells. The hook stays silent in
+login shells, SSH sessions, tmux and nested shells, so it never
+double-prints; `devbox-banner` re-renders it on demand, as any user:
 
 - host facts — OS, kernel, uptime/load, memory/swap, disk
 - toolchain health — node, npm, rustc, opencode versions (one `su -`
@@ -184,6 +188,7 @@ Environment variables (set before running `install.sh`, or edit
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
 | `DEVBOX_TEST_MODE` | `0` | container-friendly: skip swap/ufw/docker |
 | `DEVBOX_PROVIDERS` | `hetzner scaleway verda` | provider ids shown in the login banner's auth hints (read by `devbox-banner`) |
+| `DEVBOX_BANNER_IN_SHELL` | `1` | read by the `/etc/bash.bashrc` hook: `0` disables the banner under `lxc exec`; export `DEVBOX_BANNER_SHOWN=1` to silence a single session |
 | `DEVBOX_BACKUP_STALE_DAYS` | `7` | login banner: backup age in days counted as OVERDUE (read by `devbox-banner`; the wizard's own knobs live in `devbox-backup help`) |
 
 ## Testing without a server

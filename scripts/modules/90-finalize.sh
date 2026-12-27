@@ -34,6 +34,40 @@ EOF
 chmod 0755 /etc/update-motd.d/99-devbox
 log "login banner installed (/etc/update-motd.d/99-devbox → devbox-banner)"
 
+# The banner must also reach `lxc exec devbox -- bash` — the LXC "login".
+# That path spawns bash without touching PAM, so pam_motd (the MOTD above)
+# never runs. Interactive non-login shells — exactly what lxc exec gives —
+# source /etc/bash.bashrc right before ~/.bashrc, so hook the banner in
+# there for every user (lxc exec lands as the host caller's uid: root or
+# developer). Why /etc/bash.bashrc and not ~/.bashrc: devbox-restore
+# overwrites $HOME, dragging user-file hooks away with it. Appending to a
+# stock conffile is safe: unattended-upgrades runs dpkg with force-confold,
+# so bash package upgrades keep the local file. Non-interactive shells
+# never source this file, so scripted `lxc exec -- bash -c '…'` output
+# stays clean.
+if ! grep -qs "devbox banner hook (devbox-setup)" /etc/bash.bashrc; then
+  cat >> /etc/bash.bashrc <<'EOF'
+
+# devbox banner hook (devbox-setup) — `lxc exec` has no PAM, so pam_motd
+# never shows the banner there; bash sources this file for the interactive
+# non-login shells lxc exec spawns. The guards keep it from double-printing
+# where the banner already ran (login shell = pam_motd; SSH_TTY = inside an
+# SSH session; DEVBOX_BANNER_SHOWN = nested shell; screen/tmux = panes).
+# DEVBOX_BANNER_IN_SHELL=0 disables the hook; see scripts/modules/90-finalize.
+if [ "${DEVBOX_BANNER_IN_SHELL:-1}" = 1 ] \
+   && [ -x /usr/local/bin/devbox-banner ] \
+   && ! shopt -q login_shell \
+   && [ -z "${SSH_TTY:-}" ] \
+   && [ -z "${DEVBOX_BANNER_SHOWN:-}" ] \
+   && case "${TERM:-}" in screen*|tmux*) false;; *) true;; esac; then
+  export DEVBOX_BANNER_SHOWN=1
+  /usr/local/bin/devbox-banner
+fi
+# end devbox banner hook (devbox-setup)
+EOF
+  log "banner hook appended to /etc/bash.bashrc (shows under lxc exec)"
+fi
+
 # Install day-2 utilities into /usr/local/bin.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ -d "${REPO_ROOT}/bin" ]; then
