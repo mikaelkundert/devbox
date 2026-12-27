@@ -67,8 +67,9 @@ PAM, so only the bashrc path reaches them), and writes
   host-kernel-global state self-skip with it), `write_state`. Do not
   reimplement them or call raw `apt-get` in modules.
 - **Knobs are environment-overridable** and read via `${VAR:-default}`:
-  DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE (0 = disable) and
-  DEVBOX_TEST_MODE in common.sh; DEVBOX_FORCE_OS in 00-preflight;
+  DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE (0 = disable),
+  DEVBOX_TIMEZONE and DEVBOX_TEST_MODE in common.sh;
+  DEVBOX_FORCE_OS in 00-preflight;
   DEVBOX_PROVIDERS in bin/devbox-banner (login-banner provider hints);
   DEVBOX_BANNER_IN_SHELL/DEVBOX_BANNER_SHOWN in the /etc/bash.bashrc hook
   90-finalize appends (lxc-exec banner off/silent).

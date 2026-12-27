@@ -53,4 +53,9 @@ docker run --rm -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -c '
   command -v devbox-backup >/dev/null
   command -v devbox-restore >/dev/null
   echo "== PASS: backup tooling present (borg, sshpass, devbox-backup, devbox-restore) =="
+  # Timezone: the sandbox has no systemd, so this also exercises the
+  # non-systemd path of 05-timezone (symlink + /etc/timezone write); the
+  # double run above already proved it converges to a no-op.
+  test "$(cat /etc/timezone 2>/dev/null)" = "Europe/Helsinki"
+  echo "== PASS: timezone set (Europe/Helsinki) =="
 '

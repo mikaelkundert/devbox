@@ -36,6 +36,7 @@ the only supported version.
 | Dev CLI basics | apt: build-essential, pkg-config, libssl-dev, ripgrep, fd, jq, fzf, tmux, htop, … | system | apt |
 | Swap | 4 GiB `/swapfile` (tunable; VMs only — containers use host swap) | system | — |
 | Firewall | ufw: deny incoming, allow OpenSSH only | system | `ufw allow` / `ufw delete allow` |
+| Timezone | `Europe/Helsinki` (knob: `DEVBOX_TIMEZONE`) — via `timedatectl`; the systemd-less test container uses direct `/etc` writes | system | re-run `install.sh` |
 | Home backups | borg → Storage Box (SSH :23); wizard in `devbox-backup` | `~developer/.config/devbox-backup` | `devbox-backup wizard` |
 | Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` + a guarded `/etc/bash.bashrc` hook for `lxc exec` shells (stock MOTD noise disabled) | system | re-run `install.sh` |
 | Patching | unattended-upgrades (security only) | system | — |
@@ -57,7 +58,7 @@ cloud-init #include handler ──► cloud-init/bootstrap.sh        (runs as ro
         ▼
 scripts/install.sh                                             (fail-fast, logs to /var/log/devbox-setup.log)
         │  modules in order — each idempotent:
-        │  00 preflight → 10 base packages → 15 swap → 20 user
+        │  00 preflight → 05 timezone → 10 base packages → 15 swap → 20 user
         │  → 25 firewall → 26 docker → 30 nodejs → 40 rust
         │  → 50 opencode → 55 backup (borg + sshpass)
         │  → 90 finalize (unattended-upgrades, login banner, state)
@@ -185,6 +186,7 @@ Environment variables (set before running `install.sh`, or edit
 | `NODE_MAJOR` | `24` | Node.js major installed via nvm |
 | `NVM_VERSION` | `v0.41.0` | pinned nvm release |
 | `SWAP_SIZE` | `4G` | swapfile size (0 = disable) |
+| `DEVBOX_TIMEZONE` | `Europe/Helsinki` | system timezone, IANA zone name (set by `05-timezone`) |
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
 | `DEVBOX_TEST_MODE` | `0` | container-friendly: skip swap/ufw/docker |
 | `DEVBOX_PROVIDERS` | `hetzner scaleway verda` | provider ids shown in the login banner's auth hints (read by `devbox-banner`) |

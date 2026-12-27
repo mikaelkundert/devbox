@@ -9,6 +9,8 @@ DEVBOX_TEST_MODE="${DEVBOX_TEST_MODE:-0}" # 1 = container-friendly: skip swap/uf
 NVM_VERSION="${NVM_VERSION:-v0.41.0}"     # https://github.com/nvm-sh/nvm releases
 NODE_MAJOR="${NODE_MAJOR:-24}"            # Node.js major (24 = active LTS as of 2026-12)
 SWAP_SIZE="${SWAP_SIZE:-4G}"              # swapfile size, e.g. 2G / 4G; 0/none = disable
+# (assignment too long for the aligned comment column above)
+DEVBOX_TIMEZONE="${DEVBOX_TIMEZONE:-Europe/Helsinki}"  # IANA zone name, set by 05-timezone
 
 # ── Well-known paths ────────────────────────────────────────────────────────
 DEVBOX_STATE_DIR="/var/lib/devbox-setup"
