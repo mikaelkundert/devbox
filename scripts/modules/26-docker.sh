@@ -41,4 +41,22 @@ if ! id -nG "$DEVBOX_USER" | grep -qw docker; then
   log "added ${DEVBOX_USER} to the docker group (takes effect on next login)"
 fi
 
+# Dead-daemon check: `docker --version` prints fine without dockerd and the
+# `systemctl … || true` above swallows activation failure, so a broken
+# install would otherwise converge "successfully" — most commonly an LXC
+# container missing security.nesting. Retry briefly first: dockerd can need
+# a moment after enable --now.
+DOCKERD_OK=0
+for attempt in 1 2 3 4 5; do
+  if docker info >/dev/null 2>&1; then DOCKERD_OK=1; break; fi
+  log "waiting for dockerd to respond (${attempt}/5)…"
+  sleep 3
+done
+if [ "$DOCKERD_OK" -ne 1 ]; then
+  if in_container; then
+    die "dockerd unreachable — LXC/LXD containers must nest: lxc config set <name> security.nesting true && lxc restart <name>"
+  fi
+  die "dockerd unreachable — check: systemctl status docker"
+fi
+
 log "docker ready: $(docker --version 2>/dev/null || echo n/a)"

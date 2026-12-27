@@ -5,8 +5,10 @@
 #                                      # an explicit image is for experiments only
 #
 # Runs on the host's CPU architecture (containers inherit it), so this also
-# exercises the arm64 path on an arm64 machine. DEVBOX_TEST_MODE=1 makes the
-# swap/ufw/docker modules no-ops (they cannot run in containers).
+# exercises the arm64 path on an arm64 machine. DEVBOX_TEST_MODE=1 keeps
+# short-cutting the swap/ufw/docker modules: swap and ufw would self-skip
+# via in_container inside this sandbox anyway, but the docker module's
+# dead-daemon check can never pass nested inside the test container.
 # install.sh runs TWICE — the second run must pass cleanly (idempotency).
 # The state file must also carry REAL tool versions: a tool that a scripted
 # (non-interactive) login shell cannot see degrades to "n/a" there — an
