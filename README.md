@@ -34,7 +34,7 @@ the only supported version.
 | Docker CE | official apt repo (any arch) | system | apt / `devbox-update` |
 | Dev CLI basics | apt: build-essential, pkg-config, libssl-dev, ripgrep, fd, jq, fzf, tmux, htop, … | system | apt |
 | Swap | 4 GiB `/swapfile` (tunable) | system | — |
-| Firewall | ufw: deny incoming, allow OpenSSH only | system | `devbox-port-allow/deny` |
+| Firewall | ufw: deny incoming, allow OpenSSH only | system | `ufw allow` / `ufw delete allow` |
 | Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` (stock MOTD noise disabled) | system | re-run `install.sh` |
 | Patching | unattended-upgrades (security only) | system | — |
 
@@ -90,20 +90,17 @@ opencode auth login     # first-run auth — hetzner / scaleway / verda / …
 |---|---|---|
 | `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date, configured opencode providers |
 | `devbox-banner` | any | the login banner on demand: host facts, toolchains, docker/ufw, opencode providers + help |
-| `devbox-port-allow` | root | open a port to the public internet — `8080` (tcp implied), `53/udp`, `3000:3010/tcp`, `80,443/tcp` |
-| `devbox-port-deny` | root | close a port again (removes the allow rule — default-deny returns; refuses to touch SSH) |
 | `devbox-update` | root | apt upgrade + `rustup update` + nvm node bump + `opencode upgrade` |
 
 ```bash
-devbox-port-allow 8080        # open 8080/tcp to the world
-devbox-port-deny 8080         # …and take it back
+ufw allow 8080/tcp          # open 8080 to the world (as root)
+ufw delete allow 8080/tcp   # …and take it back
 ```
 
-Both are thin `ufw` wrappers and safe to re-run (a no-op when the port is
-already in the wanted state); `devbox-port-deny` refuses anything that would
-close SSH — on a root-SSH-only box that means losing the box. One caveat:
-`docker run -p` publishes ports through Docker's own iptables rules and
-bypasses ufw, so these manage non-Docker ports only.
+Firewall changes are plain `ufw` — simple enough that no wrapper is needed.
+SSH stays reachable through the `OpenSSH` rule `25-firewall` adds, so don't
+remove that one. One caveat: `docker run -p` publishes ports through
+Docker's own iptables rules and bypasses ufw entirely.
 
 ## Login banner
 
@@ -176,7 +173,7 @@ versions, not `n/a` placeholders.
 ```
 cloud-init/   user-data.txt (what you paste), bootstrap.sh (first-boot entry)
 scripts/      install.sh + lib/common.sh (knobs, helpers) + modules/ (numbered, ordered)
-bin/          set-repo (repo targeting), devbox-info, devbox-banner, devbox-port-allow/deny, devbox-update (day-2 utilities)
+bin/          set-repo (repo targeting), devbox-info, devbox-banner, devbox-update (day-2 utilities)
 docs/         hetzner.md, upcloud.md — create/verify/destroy runbooks
 test/         run-in-docker.sh — container idempotency test
 ```

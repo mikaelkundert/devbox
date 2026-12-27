@@ -64,7 +64,7 @@ writes /var/lib/devbox-setup/state.
   bin/devbox-banner (login-banner provider hints). No hardcoded versions
   inside modules.
 - **bin/** holds standalone day-2 utilities: devbox-info and devbox-banner
-  (read-only, any user), devbox-port-allow/deny and devbox-update (root).
+  (read-only, any user), devbox-update (root).
   Self-contained scripts with the same strict-bash header and their own
   `log()` prefix — devbox-banner is the exception on the log prefix: it is
   display-only. set-repo is the exception on location — it edits files in a
