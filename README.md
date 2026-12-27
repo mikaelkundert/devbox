@@ -1,7 +1,8 @@
 # devbox-setup
 
 Utilities and helper scripts to go from **zero → fully provisioned devbox in
-~4 minutes** on [Hetzner](docs/hetzner.md) or [UpCloud](docs/upcloud.md):
+~4 minutes** on [Hetzner](docs/hetzner.md), [UpCloud](docs/upcloud.md) or
+[LXC/LXD](docs/lxc.md):
 opencode, Node.js (nvm), Rust (rustup), Docker, and everyday CLI tooling —
 injected entirely through a cloud-init `#include` directive that points at
 this repository. Target OS: **Ubuntu 26.04 LTS** (any CPU architecture) —
@@ -74,9 +75,10 @@ safe. Re-running `install.sh` converges an existing box without damage.
 bin/set-repo OWNER/REPO main
 git add -A && git commit -m "target my repo" && git push
 
-# 2. Create a server, passing cloud-init/user-data.txt as user data
+# 2. Create a server or container, passing cloud-init/user-data.txt as user data
 #    Hetzner:  docs/hetzner.md   (hcloud … --user-data-from-file cloud-init/user-data.txt)
 #    UpCloud:  docs/upcloud.md   (upctl … --user-data "$(cat cloud-init/user-data.txt)")
+#    LXC/LXD:  docs/lxc.md       (lxc launch … --config user.user-data=…)
 
 # 3. ~4 minutes later:
 ssh root@<SERVER_IP>    # the login banner shows box status + provider help
@@ -211,6 +213,11 @@ versions, not `n/a` placeholders.
   translates the common Hetzner Console mistakes (SSH support disabled,
   wrong sub-account name, remote-path mismatch). Full runbook:
   `docs/backup.md`.
+- **Running in a container (LXC/LXD)**: swap and ufw self-skip — a container
+  shares its host's swap table and cannot load netfilter modules, so both
+  are host-side jobs (**docs/lxc.md**). Docker needs
+  `security.nesting=true` at launch, or the docker module fails fast with
+  the exact fix.
 
 ## Repository layout
 
@@ -219,6 +226,6 @@ cloud-init/   user-data.txt (what you paste), bootstrap.sh (first-boot entry)
 scripts/      install.sh + lib/common.sh (knobs, helpers) + modules/ (numbered, ordered)
 bin/          set-repo (repo targeting); devbox-info, devbox-banner, devbox-update,
               devbox-backup, devbox-restore (day-2 utilities)
-docs/         hetzner.md, upcloud.md (create/verify/destroy), backup.md (backup runbook)
+docs/         hetzner.md, upcloud.md, lxc.md (create/verify/destroy), backup.md (backup runbook)
 test/         run-in-docker.sh — container idempotency test
 ```

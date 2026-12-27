@@ -1,8 +1,9 @@
 # AGENTS.md
 
 Bash-only provisioning repo: a cloud-init chain turns a fresh Ubuntu 26.04
-server (Hetzner/UpCloud) into a disposable devbox — opencode, Node.js (nvm),
-Rust (rustup), Docker, everyday CLI tooling. All shell, no build system.
+server or container (Hetzner/UpCloud/LXC) into a disposable devbox —
+opencode, Node.js (nvm), Rust (rustup), Docker, everyday CLI tooling. All
+shell, no build system.
 
 ## Non-negotiable rules
 
@@ -35,8 +36,11 @@ bin/set-repo OWNER/REPO [branch]        # retarget the bootstrap chain (run from
 The container test runs `install.sh` twice — the second run must pass as a
 no-op. It sets `DEVBOX_TEST_MODE=1`, which makes the swap/ufw/docker modules
 skip; anything that cannot run in a container must guard itself with
-`skip_in_test`. It also asserts the written state summary carries real tool
-versions — a tool only visible to interactive shells degrades to `n/a` there.
+`skip_in_test`. Real containers (docs/lxc.md) need no such knob: swap/ufw
+self-skip via `in_container`, and docker runs only under security.nesting
+(which the docker module prints on failure). The test also asserts the
+written state summary carries real tool versions — a tool only visible to
+interactive shells degrades to `n/a` there.
 
 ## How it fits together
 
@@ -73,9 +77,9 @@ writes /var/lib/devbox-setup/state.
   checkout rather than running on a box.
 - **Comments explain why**, not just what — rationale comments (e.g. the docker
   channel fallback) live next to the logic they justify.
-- **Docs**: README.md is the user-facing source of truth; docs/hetzner.md and
-  docs/upcloud.md are create/verify/destroy runbooks. Update them whenever
-  knobs, paths, or behavior change.
+- **Docs**: README.md is the user-facing source of truth; docs/hetzner.md,
+  docs/upcloud.md and docs/lxc.md are create/verify/destroy runbooks.
+  Update them whenever knobs, paths, or behavior change.
 
 ## Gotchas
 
