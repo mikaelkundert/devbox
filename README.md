@@ -179,19 +179,4 @@ scripts/      install.sh + lib/common.sh (knobs, helpers) + modules/ (numbered, 
 bin/          set-repo (repo targeting), devbox-info, devbox-banner, devbox-port-allow/deny, devbox-update (day-2 utilities)
 docs/         hetzner.md, upcloud.md — create/verify/destroy runbooks
 test/         run-in-docker.sh — container idempotency test
-.githooks/    pre-commit hook — blocks commits with OWNER/REPO placeholders (see below)
 ```
-
-## Git Hooks
-
-A pre-commit hook is available in `.githooks/pre-commit` that prevents commits
-when the bootstrap chain still contains the `OWNER/REPO` placeholder. This helps
-catch configuration issues before they are pushed.
-
-**Installation:**
-
-```bash
-ln -sf ../../.githooks/pre-commit .git/hooks/pre-commit
-```
-
-See `.githooks/README.md` for details.
