@@ -6,6 +6,13 @@
 # the script always exits 0 — it must never wedge a login shell.
 set -uo pipefail
 
+# pam_motd may run us with no UTF-8 locale (root/console logins): bash then
+# counts bytes, so the ${DASHES:0:pad} slice below can cut a multibyte dash
+# mid-sequence and the header line ends in a mangled replacement character.
+# C.UTF-8 ships with glibc on Ubuntu — no locale-gen needed. LC_ALL wins
+# over any LC_* override the session might already carry.
+export LC_ALL=C.UTF-8
+
 DEVBOX_USER="${DEVBOX_USER:-developer}"
 # Hint lines only — the providers this devbox is normally used with. Any
 # other provider is reachable via the bare interactive-picker line below.
