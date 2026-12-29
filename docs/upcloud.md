@@ -3,14 +3,18 @@
 ## 0. One-time: publish the repo
 
 ```bash
-bin/set-repo OWNER/REPO main          # target the repo + embed current hashes
+bin/set-repo OWNER/REPO main          # refresh bootstrap + README hashes
 git add <reviewed-files> && git commit && git push  # repo must be public
 ```
 
 After later changes under `scripts/` or `bin/`, rerun `bin/set-repo` before
-committing to refresh the embedded manifest. Create servers with the resulting
-`cloud-init/user-data.txt` copied from a trusted checkout; mismatched remote
-content is rejected before execution.
+committing to refresh the embedded manifest and README checksum. Create servers
+with the resulting `install.sh` copied from a trusted checkout, or use the
+README's verified curl quickstart for manual installs; mismatched remote content
+is rejected before execution. For a reusable user-data template, set
+`REPO_COMMIT` to the full commit matching that template as described in
+[README.md](../README.md#pin-a-version-for-reusable-templates); later `main`
+updates will not invalidate the pinned payload.
 
 ## 1. Prerequisites on your machine
 
@@ -30,7 +34,7 @@ upctl server create \
   --os "Ubuntu Server 26.04 LTS" \
   --username root \
   --ssh-keys ~/.ssh/id_ed25519.pub \
-  --user-data "$(cat cloud-init/user-data.txt)"
+  --user-data "$(cat install.sh)"
 ```
 
 Notes:
@@ -40,7 +44,7 @@ Notes:
   is just the example. Check `upctl server create --help` for current
   plan/zone names and the `--ssh-keys` format on your upctl version.
 - Console alternative: Create server → *Delivery* → advanced/custom options →
-  **user data** field → paste the contents of `cloud-init/user-data.txt`.
+  **user data** field → paste the contents of `install.sh`.
 - Ubuntu 26.04 LTS template — the only supported target. Check
   `upctl server create --help` for the current template name.
 

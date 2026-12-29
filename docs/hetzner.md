@@ -3,14 +3,18 @@
 ## 0. One-time: publish the repo
 
 ```bash
-bin/set-repo OWNER/REPO main          # target the repo + embed current hashes
+bin/set-repo OWNER/REPO main          # refresh bootstrap + README hashes
 git add <reviewed-files> && git commit && git push  # repo must be public
 ```
 
 After later changes under `scripts/` or `bin/`, rerun `bin/set-repo` before
-committing to refresh the embedded manifest. Create servers with the resulting
-`cloud-init/user-data.txt` copied from a trusted checkout; mismatched remote
-content is rejected before execution.
+committing to refresh the embedded manifest and README checksum. Create servers
+with the resulting `install.sh` copied from a trusted checkout, or use the
+README's verified curl quickstart for manual installs; mismatched remote content
+is rejected before execution. For a reusable user-data template, set
+`REPO_COMMIT` to the full commit matching that template as described in
+[README.md](../README.md#pin-a-version-for-reusable-templates); later `main`
+updates will not invalidate the pinned payload.
 
 ## 1. Prerequisites on your machine
 
@@ -29,7 +33,7 @@ hcloud server create \
   --image ubuntu-26.04 \
   --location fsn1 \
   --ssh-key mykey \
-  --user-data-from-file cloud-init/user-data.txt
+  --user-data-from-file install.sh
 ```
 
 Notes:
@@ -40,7 +44,7 @@ Notes:
 - `--image ubuntu-26.04` — the only supported image; the setup targets
   Ubuntu 26.04 LTS.
 - Console alternative: Cloud Console → New server → *Cloud config* field →
-  paste the contents of `cloud-init/user-data.txt`.
+  paste the contents of `install.sh`.
 - `--user-data-from-file -` also accepts stdin.
 
 ## 3. Verify (~3-4 minutes)

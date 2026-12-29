@@ -13,14 +13,18 @@ is identical to the VM providers.**
 Same as the VM providers:
 
 ```bash
-bin/set-repo OWNER/REPO main          # target the repo + embed current hashes
+bin/set-repo OWNER/REPO main          # refresh bootstrap + README hashes
 git add <reviewed-files> && git commit && git push  # repo must be public
 ```
 
 After later changes under `scripts/` or `bin/`, rerun `bin/set-repo` before
-committing to refresh the embedded manifest. Create containers with the
-resulting `cloud-init/user-data.txt` copied from a trusted checkout; mismatched
-remote content is rejected before execution.
+committing to refresh the embedded manifest and README checksum. Create
+containers with the resulting `install.sh` copied from a trusted checkout, or
+use the README's verified curl quickstart for manual installs; mismatched remote
+content is rejected before execution. For a reusable user-data template, set
+`REPO_COMMIT` to the full commit matching that template as described in
+[README.md](../README.md#pin-a-version-for-reusable-templates); later `main`
+updates will not invalidate the pinned payload.
 
 ## 1. Prerequisites on the host
 
@@ -39,7 +43,7 @@ The host picks up the two jobs the container cannot do:
 
 ```bash
 lxc launch ubuntu:26.04 devbox \
-  --config user.user-data="$(cat cloud-init/user-data.txt)" \
+  --config user.user-data="$(cat install.sh)" \
   --config security.nesting=true
 ```
 

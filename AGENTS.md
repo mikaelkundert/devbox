@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Bash-only provisioning repo: a cloud-init chain turns a fresh Ubuntu 26.04
+Bash-only provisioning repo: a curl/cloud-init chain turns a fresh Ubuntu 26.04
 server or container (Hetzner/UpCloud/LXC) into a disposable devbox —
 opencode, Node.js (nvm), Rust (rustup), Docker, everyday CLI tooling. All
 shell, no build system.
@@ -32,9 +32,9 @@ test/run-in-docker.sh                   # full container test (default ubuntu:26
 test/run-backup.sh                     # password-only backup/restore fixtures
 test/run-bootstrap.sh                  # bootstrap/manifest tamper fixtures
 test/run-integrity.sh                  # Rustup/OpenCode artifact tamper fixtures
-shellcheck bin/* cloud-init/*.txt scripts/install.sh scripts/lib/*.sh \
+shellcheck bin/* install.sh scripts/install.sh scripts/lib/*.sh \
   scripts/modules/*.sh test/*.sh        # not wired up yet — run it if available
-bin/set-repo OWNER/REPO [branch]        # retarget + refresh embedded hashes (run from a checkout)
+bin/set-repo OWNER/REPO [ref]           # refresh bootstrap + README hashes (run from a checkout)
 ```
 
 The container test runs `install.sh` twice — the second run must pass as a
@@ -48,7 +48,7 @@ interactive shells degrades to `n/a` there.
 
 ## How it fits together
 
-cloud-init/user-data.txt (self-contained root script with embedded SHA-256
+install.sh (self-contained curl/cloud-init script with embedded SHA-256
 manifest) → apt git+ca-certificates → clone main into a temporary workspace →
 verify the expected file list and hashes under scripts/ and bin/, rejecting
 changed/missing/extra/symlinked files → install the verified tree at
@@ -108,10 +108,17 @@ PAM, so only the bashrc path reaches them), and writes
 - apt can be briefly locked by unattended-upgrades right after boot — that is
   why the retry-wrapped helpers exist.
 - The bootstrap chain fetches from the **published GitHub main branch**, but
-  executes only content matching the copied script's embedded manifest. After
-  changes under `scripts/` or `bin/`, rerun `bin/set-repo` before committing;
-  user-data.txt is the local trust root and is excluded from its own manifest.
-  Changes reach new servers after commit + push, and the repo must be public.
+  executes only content matching the copied or downloaded script's embedded
+  manifest. After changes under `scripts/` or `bin/`, rerun `bin/set-repo`
+  before committing; root `install.sh` is excluded from its own manifest, and
+  the utility also refreshes its README SHA-256. A README hash from the same
+  repository is not an independent trust root. Changes reach new servers after
+  commit + push, and the repo must be public.
+- Root `install.sh` defaults `REPO_COMMIT` to empty and follows `REPO_REF`. A
+  full lowercase 40-character pin fetches that exact commit before manifest
+  verification; `DEVBOX_REPO_COMMIT` overrides it without changing curl file
+  bytes. `bin/set-repo` preserves literal pins rather than advancing them, and
+  must never embed a script's own containing commit hash.
 - Docker's apt channel may lag a brand-new Ubuntu codename; 26-docker.sh falls
   back to the `noble` channel — keep that fallback when touching it.
 

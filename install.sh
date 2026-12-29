@@ -1,16 +1,25 @@
 #!/bin/bash
-# Self-contained devbox bootstrap with independent content verification.
+# Self-contained devbox bootstrap with payload content verification.
 #
-# Copy this file from a trusted checkout into the provider's user-data field.
-# It never downloads a second bootstrap script. The embedded manifest covers
-# scripts/install.sh and every regular file under scripts/lib, scripts/modules,
-# and bin; user-data.txt itself is the local trust root and is not fetched.
-# bin/set-repo refreshes the repository settings and manifest after code changes.
+# Download this file from a trusted source, verify the SHA-256 published in
+# README.md, and run it as root. The same file can be passed to a provider's
+# user-data field. It never downloads a second bootstrap script. The embedded
+# manifest covers scripts/install.sh and every regular file under scripts/lib,
+# scripts/modules, and bin; install.sh itself is excluded to avoid a
+# self-referential hash, so its initial copy must be authenticated separately.
+# bin/set-repo refreshes the repository URL/ref, manifest, and README checksum;
+# literal REPO_COMMIT pins in copied templates are deliberately preserved.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 REPO_URL="https://github.com/mikaelkundert/devbox.git"
 REPO_REF="main"
+# Pin copied templates to the commit matching their embedded manifest. The
+# environment override pins curl runs without changing the downloaded file.
+REPO_COMMIT=""
+if [ -n "${DEVBOX_REPO_COMMIT:-}" ]; then
+  REPO_COMMIT="$DEVBOX_REPO_COMMIT"
+fi
 DEST="/opt/devbox-setup"
 
 log()  { printf '[bootstrap] %s\n' "$*"; }
@@ -18,7 +27,10 @@ fail() { printf '[bootstrap] ERROR: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root"
 if [[ "$REPO_URL" == *"OWNER/REPO"* ]]; then
-  fail "repository URL is still the placeholder — run bin/set-repo OWNER/REPO [branch], commit & push, then recreate the server"
+  fail "repository URL is still the placeholder — run bin/set-repo OWNER/REPO [ref], commit & push, then use the refreshed install.sh"
+fi
+if [ -n "$REPO_COMMIT" ] && [[ ! "$REPO_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  fail "REPO_COMMIT must be empty or a full lowercase 40-character commit hash"
 fi
 
 log "apt: update + upgrade + autoremove…"
@@ -32,10 +44,21 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 chmod 0700 "$WORK_DIR"
 
-log "cloning ${REPO_URL} (ref: ${REPO_REF}) into a verification workspace…"
-git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$WORK_DIR/repo"
+if [ -n "$REPO_COMMIT" ]; then
+  log "fetching ${REPO_URL} at pinned commit ${REPO_COMMIT}…"
+  git init -q "$WORK_DIR/repo"
+  git -C "$WORK_DIR/repo" remote add origin "$REPO_URL"
+  git -C "$WORK_DIR/repo" fetch --depth 1 origin "$REPO_COMMIT"
+  git -C "$WORK_DIR/repo" checkout --detach FETCH_HEAD
+else
+  log "cloning ${REPO_URL} (ref: ${REPO_REF}) into a verification workspace…"
+  git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$WORK_DIR/repo"
+fi
 CANDIDATE_COMMIT="$(git -C "$WORK_DIR/repo" rev-parse HEAD)" \
   || fail "could not resolve the candidate commit"
+if [ -n "$REPO_COMMIT" ] && [ "$CANDIDATE_COMMIT" != "$REPO_COMMIT" ]; then
+  fail "candidate commit ${CANDIDATE_COMMIT} does not match pinned commit ${REPO_COMMIT}"
+fi
 log "candidate commit: ${CANDIDATE_COMMIT}"
 
 cat > "$WORK_DIR/expected.raw" <<'DEVBOX_MANIFEST'
@@ -45,7 +68,7 @@ b44fcf805b49bf0c03e7e34d4668ea5609d2e1ea5d8f2f1f7e992c2da79e7f28  bin/devbox-ban
 17c9766d2fb8c766f2b9c7085b9dc4f30bc6ed9cb2e92eb731fcaf0f025cd975  bin/devbox-info
 e84b113cc34ea702759df26fa48a5d4039a39fee87af74a279cccded0d244da9  bin/devbox-restore
 173c0e924a5f3386070e0e99f6021632070bb78648a5ddeb6df8e623b942fb3c  bin/devbox-update
-30f160717b2b86986fb2a2dcc46d8d0dc4e3baebf8cfd203e613b085f44c24ad  bin/set-repo
+89635435cec973813ebde625d195248ddcda9a3395721852337bc0467f556579  bin/set-repo
 e333e2033e32eab59431e21cec7c39ac7b8bbd17c2a917a84357205a3f570649  scripts/install.sh
 d587af7abaa19162fc9a393ba9a4a26cde29a9fe106d7ac92a20f07caf330d45  scripts/lib/common.sh
 07e6556a01c1ffd6e2f406fb70561768b9ff48c0b9f96c4aac463cbfa1b30333  scripts/lib/integrity.sh

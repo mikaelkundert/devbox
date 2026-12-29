@@ -4,7 +4,7 @@ Utilities and helper scripts to go from **zero → fully provisioned devbox in
 ~4 minutes** on [Hetzner](docs/hetzner.md), [UpCloud](docs/upcloud.md) or
 [LXC/LXD](docs/lxc.md):
 opencode, Node.js (nvm), Rust (rustup), Docker, and everyday CLI tooling —
-injected through one self-contained, checksum-verifying cloud-init script.
+installed through one self-contained, checksum-verifying curl/cloud-init script.
 Target OS: **Ubuntu 26.04 LTS** (any CPU architecture) — the only supported
 version.
 
@@ -66,10 +66,10 @@ than treating “no sudo” as isolation.
 ## How it works
 
 ```
-server creation (user data)
-        │  cloud-init/user-data.txt (self-contained; embedded SHA-256 manifest)
+curl download or server creation (user data)
+        │  install.sh (self-contained; embedded SHA-256 manifest)
         ▼
-cloud-init script (root, first boot)
+bootstrap script (root, manual run or cloud-init first boot)
         │  apt: git + ca-certificates
         │  git clone --depth 1 → temporary workspace
         │  verify expected file list + hashes; reject changes/extras/symlinks
@@ -85,30 +85,43 @@ scripts/install.sh                                             (fail-fast, logs 
 ready:  ssh root@IP  →  devbox-info  →  su - developer
 ```
 
-The repository is fetched once per bootstrap and user data executes **once per
-instance** — reboots are safe. Re-running `install.sh` converges an existing
-box without damage.
+The repository is fetched once per bootstrap and cloud-init user data executes
+**once per instance** — reboots are safe. Re-running the bootstrap or
+`/opt/devbox-setup/scripts/install.sh` converges an existing box without damage.
 
 ### Provisioning integrity and update boundaries
 
-`cloud-init/user-data.txt` is the local trust root. Its embedded manifest
-covers `scripts/install.sh` and every regular file under `scripts/lib`,
+The root `install.sh` carries an embedded manifest covering
+`scripts/install.sh` and every regular file under `scripts/lib`,
 `scripts/modules`, and `bin`, including the integrity helpers and artifact pin
-data. Documentation and tests are outside the runtime scope. Missing, changed,
-extra, or symlinked runtime files fail closed before candidate code executes.
-The script itself is excluded to avoid a self-referential hash; copy it from a
-trusted checkout because no bootstrap can authenticate its own initial copy.
+data. Documentation and tests are outside the runtime payload scope. Missing,
+changed, extra, or symlinked runtime files fail closed before candidate code
+executes.
+
+The bootstrap itself is excluded from its embedded manifest to avoid a
+self-referential hash. `bin/set-repo` therefore also publishes its SHA-256 in
+the marked curl quickstart below. A copied `install.sh` from a trusted checkout
+is the local trust root. A curled bootstrap instead trusts its download source
+and whichever checksum the operator uses; no bootstrap can authenticate its own
+initial copy. A README checksum detects corruption or a mismatched download,
+but when both files come from the same repository it is **not independent
+protection against repository compromise**. Use a hash or signature obtained
+out-of-band when that stronger boundary is required.
 
 After changing anything under `scripts/` or `bin/`, maintainers must rerun
 `bin/set-repo OWNER/REPO main` **before committing** to refresh the embedded
-manifest. An older copied script rejects newer executable content until it is
-refreshed. This pins exact content, not a full commit hash or signed provenance.
-Running `scripts/install.sh` directly trusts that local checkout; it does not
-invoke the cloud-init manifest check. Artifact download, staging, and extraction
-use root-only directories; only verified executables are exposed through a
-root-owned traverse-only directory. OpenCode's final home-directory copy runs
-as `developer` from that verified source. Profile-hook reads and appends also
-run as `developer`, never as root following developer-controlled symlinks.
+manifest and README checksum. An older unpinned bootstrap rejects newer
+executable content until it is refreshed. A copied template with `REPO_COMMIT`
+set to its matching commit keeps fetching that snapshot instead. The manifest
+pins exact file content and the optional commit pin selects the repository
+snapshot; neither provides signed provenance. Running `scripts/install.sh`
+directly trusts that local checkout; it does not invoke the bootstrap manifest
+check.
+Artifact download, staging, and extraction use root-only directories; only
+verified executables are exposed through a root-owned traverse-only directory.
+OpenCode's final home-directory copy runs as `developer` from that verified
+source. Profile-hook reads and appends also run as `developer`, never as root
+following developer-controlled symlinks.
 
 Rustup-init and OpenCode version pins apply to fresh installations; existing
 installations are preserved. The subsequent Rust `stable` channel, the nvm
@@ -117,20 +130,99 @@ mutable upstream update paths and are not independently pinned by this change.
 
 ## Quickstart
 
+### 1. Publish the repository
+
 ```bash
-# 1. Point the bootstrap at your public GitHub repo and embed current hashes
+# Point the bootstrap at your public GitHub repo and refresh its hashes.
 bin/set-repo OWNER/REPO main
 git add <reviewed-files> && git commit -m "target my repo" && git push
 # After later changes under scripts/ or bin/, rerun bin/set-repo before committing.
+```
 
-# 2. Create a server or container, passing cloud-init/user-data.txt as user data
-#    Hetzner:  docs/hetzner.md   (hcloud … --user-data-from-file cloud-init/user-data.txt)
-#    UpCloud:  docs/upcloud.md   (upctl … --user-data "$(cat cloud-init/user-data.txt)")
-#    LXC/LXD:  docs/lxc.md       (lxc launch … --config user.user-data=…)
+This refreshes both the bootstrap's embedded payload manifest and the marked
+curl block below.
 
-# 3. ~4 minutes later:
+### 2A. Install with curl on an existing Ubuntu 26.04 box
+
+Run these commands on the target as a user with sudo, or omit `sudo` when
+already root. Review `/tmp/devbox-install.sh` before the final command if
+desired. This generated example follows `main`; pin a version as described
+below for reusable templates or reproducible installations.
+
+<!-- DEVBOX_CURL_BEGIN -->
+```bash
+curl -fsSL "https://raw.githubusercontent.com/mikaelkundert/devbox/main/install.sh" -o /tmp/devbox-install.sh
+echo '52f237921a5dec128d95ce12d991d4d7d619e5209c66855deae40dd80f107443  /tmp/devbox-install.sh' | sha256sum -c -
+sudo bash /tmp/devbox-install.sh
+```
+<!-- DEVBOX_CURL_END -->
+
+The checksum is generated by `bin/set-repo`. See **Provisioning integrity and
+update boundaries** above for its trust limitations.
+
+### 2B. Or create a server with cloud-init
+
+Pass the same root `install.sh` as user data:
+
+- **Hetzner:** `docs/hetzner.md` (`hcloud … --user-data-from-file install.sh`)
+- **UpCloud:** `docs/upcloud.md` (`upctl … --user-data "$(cat install.sh)"`)
+- **LXC/LXD:** `docs/lxc.md` (`lxc launch … --config user.user-data=…`)
+
+### Pin a version for reusable templates
+
+`REPO_COMMIT` is empty by default, so the bootstrap follows `REPO_REF`. Set it
+to a full lowercase 40-character commit hash to fetch that exact snapshot;
+`REPO_REF` is then ignored. The embedded manifest is still verified, so a pin
+cannot make mismatched content acceptable.
+
+#### Cloud-init templates
+
+Identify the commit in the trusted checkout used to create the template:
+
+```bash
+git rev-parse HEAD
+```
+
+Then set the literal setting in the copied `install.sh` to that full hash:
+
+```bash
+REPO_COMMIT="<full-40-character-commit>"
+```
+
+Use the commit matching the template's embedded manifest, normally the checkout
+commit above. Later changes to `main` no longer invalidate that template; an
+old **unpinned** template still fails closed. Upgrade deliberately by refreshing
+the template's script, manifest, and pin together. Editing the pin changes the
+template's SHA-256, so publish a new checksum if you distribute the customized
+file.
+
+#### Curl installations
+
+Pin both the bootstrap download and its payload to the same commit. Replace both
+placeholders, using the checksum published for that exact bootstrap rather than
+the checksum for `main`:
+
+```bash
+DEVBOX_COMMIT='<full-40-character-commit>'
+curl -fsSL "https://raw.githubusercontent.com/OWNER/REPO/${DEVBOX_COMMIT}/install.sh" -o /tmp/devbox-install.sh
+echo '<bootstrap-sha256-for-that-commit>  /tmp/devbox-install.sh' | sha256sum -c -
+sudo env DEVBOX_REPO_COMMIT="$DEVBOX_COMMIT" bash /tmp/devbox-install.sh
+```
+
+The runtime override leaves the downloaded file unchanged, so its verified
+checksum remains valid. `bin/set-repo` deliberately preserves `REPO_COMMIT` and
+never guesses a commit hash. A tracked script cannot embed the hash of its own
+containing commit; apply pins to copied templates or separately generated
+release artifacts.
+
+### 3. Verify and start working
+
+```bash
+# For cloud-init, after roughly four minutes:
 ssh root@<SERVER_IP>    # the login banner shows box status + provider help
 cloud-init status --wait
+
+# On the provisioned box, for either installation method:
 devbox-info
 su - developer          # note the dash — login shell so nvm/cargo/opencode are on PATH
 opencode auth login     # first-run auth — hetzner / scaleway / verda / …
@@ -281,10 +373,13 @@ newer nvm releases.
 The backup test uses mocked Borg/SSH commands to prove fresh wizards never
 install keys, both secrets are prompted on every run, legacy configs are
 sanitized without being executed, and restores exclude authentication material.
-The bootstrap test uses a local Git remote to prove matching trees execute and
-modified, missing, extra, or symlinked trees are rejected before execution. The
-artifact test uses fixture downloaders to prove bad Rustup binaries and
-OpenCode manifests/archives are rejected before installation or execution. It
+The bootstrap test uses a local Git remote to prove matching trees execute,
+the generated README checksum matches, and modified, missing, extra, or
+symlinked trees are rejected before execution. It also proves old pinned
+templates survive newer `main` revisions, runtime pins preserve download
+checksums, and malformed or manifest-mismatched pins fail closed. The artifact
+test uses fixture downloaders to prove bad Rustup binaries and OpenCode
+manifests/archives are rejected before installation or execution. It
 also attempts developer symlink substitution against artifact and profile
 paths, checks wrong-version rejection on consecutive runs, and table-tests
 architecture selection and missing host data. Good fixtures install and second
@@ -294,8 +389,8 @@ runs do not download again.
 
 - **Setup log**: `ssh root@IP` then `tail -100 /var/log/devbox-setup.log`
 - **cloud-init state**: `cloud-init status --long` / `journalctl -u cloud-init`
-- **No cloud-init / manual box**: as root, run
-  `bash /path/to/devbox-setup/cloud-init/user-data.txt` from a trusted copy
+- **No cloud-init / manual box**: use the verified curl quickstart above, or
+  as root run `bash /path/to/devbox-setup/install.sh` from a trusted copy
 - **`su developer` has no node/cargo**: use `su - developer` — the dash makes
   it a login shell, which is what loads the PATH hooks (they also live in
   `~developer/.profile`, so even non-interactive login shells — cloud-init,
@@ -315,9 +410,9 @@ runs do not download again.
 ## Repository layout
 
 ```
-cloud-init/   user-data.txt (self-contained bootstrap + embedded manifest)
+install.sh    self-contained curl/cloud-init bootstrap + embedded manifest
 scripts/      install.sh + lib/{common,integrity}.sh + provisioning.sha256 + modules/
-bin/          set-repo (retarget/refresh hashes); devbox-* (day-2 utilities)
+bin/          set-repo (retarget/refresh bootstrap + README hashes); devbox-* tools
 docs/         hetzner.md, upcloud.md, lxc.md (create/verify/destroy), backup.md
 test/         run-in-docker.sh, run-bootstrap.sh, run-integrity.sh
 ```

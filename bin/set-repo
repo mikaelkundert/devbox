@@ -1,32 +1,45 @@
 #!/bin/bash
 # set-repo — target a public GitHub repository and refresh the self-contained
-# bootstrap's embedded provisioning manifest.
+# bootstrap's embedded provisioning manifest and README curl checksum.
 #
-#   bin/set-repo OWNER/REPO [branch]
+#   bin/set-repo OWNER/REPO [ref]
 #
 # Run after changing files under scripts/ or bin/ and before committing. The
-# operator who creates a devbox only copies cloud-init/user-data.txt; no
-# post-commit generation or signing service is involved.
+# operator can then use the README's verified curl quickstart or copy install.sh
+# into a provider's user-data field; no generation or signing service is involved.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 REPO="${1:-}"
-BRANCH="${2:-main}"
+REF="${2:-main}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-USER_DATA="$ROOT/cloud-init/user-data.txt"
+BOOTSTRAP="$ROOT/install.sh"
+README="$ROOT/README.md"
 
-[ -n "$REPO" ] || { echo "usage: bin/set-repo OWNER/REPO [branch]   e.g. bin/set-repo alice/devbox-setup main"; exit 1; }
+[ -n "$REPO" ] || { echo "usage: bin/set-repo OWNER/REPO [ref]   e.g. bin/set-repo alice/devbox-setup main"; exit 1; }
 [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "ERROR: '${REPO}' is not OWNER/REPO"; exit 1; }
-[[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "ERROR: '${BRANCH}' is not a valid branch/ref name"; exit 1; }
-[ -f "$USER_DATA" ] || { echo "ERROR: missing $USER_DATA"; exit 1; }
-[ "$(grep -c '^__DEVBOX_MANIFEST_BEGIN__$' "$USER_DATA" || true)" -eq 1 ] \
-  && [ "$(grep -c '^__DEVBOX_MANIFEST_END__$' "$USER_DATA" || true)" -eq 1 ] \
-  || { echo "ERROR: $USER_DATA must contain exactly one pair of manifest markers"; exit 1; }
+[[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "ERROR: '${REF}' is not a valid branch/ref name"; exit 1; }
+[ -f "$BOOTSTRAP" ] && [ ! -L "$BOOTSTRAP" ] || { echo "ERROR: missing $BOOTSTRAP or it is a symlink"; exit 1; }
+[ -f "$README" ] || { echo "ERROR: missing $README"; exit 1; }
+[ "$(grep -c '^__DEVBOX_MANIFEST_BEGIN__$' "$BOOTSTRAP" || true)" -eq 1 ] \
+  && [ "$(grep -c '^__DEVBOX_MANIFEST_END__$' "$BOOTSTRAP" || true)" -eq 1 ] \
+  || { echo "ERROR: $BOOTSTRAP must contain exactly one pair of manifest markers"; exit 1; }
+[ "$(grep -c '^REPO_URL=' "$BOOTSTRAP" || true)" -eq 1 ] \
+  && [ "$(grep -c '^REPO_REF=' "$BOOTSTRAP" || true)" -eq 1 ] \
+  || { echo "ERROR: $BOOTSTRAP must contain exactly one REPO_URL and REPO_REF setting"; exit 1; }
+[ "$(grep -c '^<!-- DEVBOX_CURL_BEGIN -->$' "$README" || true)" -eq 1 ] \
+  && [ "$(grep -c '^<!-- DEVBOX_CURL_END -->$' "$README" || true)" -eq 1 ] \
+  || { echo "ERROR: $README must contain exactly one pair of DEVBOX_CURL markers"; exit 1; }
+
+# REPO_COMMIT and its environment override are deliberately preserved rather
+# than advanced with REPO_REF. Pins belong to copied templates or separate
+# release artifacts; automatically moving one would recreate version mismatches.
 
 # Print hashes for every file that can affect provisioning or installed day-2
-# utilities. user-data.txt is deliberately outside this scope: it carries the
-# manifest and is copied locally, so hashing it here would be self-referential.
-# Tests and documentation cannot affect the provisioned box and are excluded.
+# utilities. install.sh is deliberately outside this scope: it carries the
+# manifest, so hashing it here would be self-referential. Its own SHA-256 is
+# published in README.md after the complete bootstrap has been generated.
+# Tests and other documentation cannot affect the provisioned box and are excluded.
 build_manifest() {
   local root="$1"
   (
@@ -56,20 +69,31 @@ build_manifest() {
 
 MANIFEST="$(build_manifest "$ROOT")"
 [ -n "$MANIFEST" ] || { echo "ERROR: refusing to write an empty manifest"; exit 1; }
-TMP="$(mktemp "${USER_DATA}.tmp.XXXXXX")"
-trap 'rm -f "$TMP"' EXIT
 
-# Write once, only after the complete candidate manifest has been built.
-# Persistent markers make subsequent refreshes idempotent.
+BOOTSTRAP_TMP=""
+README_TMP=""
+cleanup() {
+  [ -z "$BOOTSTRAP_TMP" ] || rm -f "$BOOTSTRAP_TMP"
+  [ -z "$README_TMP" ] || rm -f "$README_TMP"
+}
+trap cleanup EXIT
+
+# Stage both outputs completely before replacing either destination. Persistent
+# markers make subsequent refreshes idempotent.
+BOOTSTRAP_TMP="$(mktemp "${BOOTSTRAP}.tmp.XXXXXX")"
 IN_MANIFEST=0
+SEEN_MANIFEST=0
 while IFS= read -r line; do
   case "$line" in
     __DEVBOX_MANIFEST_BEGIN__)
+      [ "$IN_MANIFEST" -eq 0 ] || { echo "ERROR: nested manifest markers"; exit 1; }
       printf '%s\n%s\n' "$line" "$MANIFEST"
       IN_MANIFEST=1
+      SEEN_MANIFEST=1
       continue
       ;;
     __DEVBOX_MANIFEST_END__)
+      [ "$IN_MANIFEST" -eq 1 ] || { echo "ERROR: unmatched manifest end marker"; exit 1; }
       IN_MANIFEST=0
       printf '%s\n' "$line"
       continue
@@ -78,16 +102,61 @@ while IFS= read -r line; do
   [ "$IN_MANIFEST" = "0" ] || continue
   case "$line" in
     REPO_URL=*) printf 'REPO_URL="https://github.com/%s.git"\n' "$REPO" ;;
-    REPO_REF=*) printf 'REPO_REF="%s"\n' "$BRANCH" ;;
+    REPO_REF=*) printf 'REPO_REF="%s"\n' "$REF" ;;
     *) printf '%s\n' "$line" ;;
   esac
-done < "$USER_DATA" > "$TMP"
-chmod --reference="$USER_DATA" "$TMP"
-chown --reference="$USER_DATA" "$TMP"
-mv "$TMP" "$USER_DATA"
+done < "$BOOTSTRAP" > "$BOOTSTRAP_TMP"
+[ "$SEEN_MANIFEST" -eq 1 ] && [ "$IN_MANIFEST" -eq 0 ] \
+  || { echo "ERROR: could not refresh the complete bootstrap manifest"; exit 1; }
+chmod --reference="$BOOTSTRAP" "$BOOTSTRAP_TMP"
+chown --reference="$BOOTSTRAP" "$BOOTSTRAP_TMP"
+
+BOOTSTRAP_SUM="$(sha256sum < "$BOOTSTRAP_TMP")"
+BOOTSTRAP_SHA256="${BOOTSTRAP_SUM%% *}"
+[[ "$BOOTSTRAP_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+  || { echo "ERROR: could not hash the refreshed bootstrap"; exit 1; }
+
+README_TMP="$(mktemp "${README}.tmp.XXXXXX")"
+IN_CURL=0
+SEEN_CURL=0
+while IFS= read -r line; do
+  case "$line" in
+    '<!-- DEVBOX_CURL_BEGIN -->')
+      [ "$IN_CURL" -eq 0 ] || { echo "ERROR: nested DEVBOX_CURL markers"; exit 1; }
+      printf '%s\n' "$line"
+      printf '%s\n' \
+        '```bash' \
+        "curl -fsSL \"https://raw.githubusercontent.com/${REPO}/${REF}/install.sh\" -o /tmp/devbox-install.sh" \
+        "echo '${BOOTSTRAP_SHA256}  /tmp/devbox-install.sh' | sha256sum -c -" \
+        'sudo bash /tmp/devbox-install.sh' \
+        '```'
+      IN_CURL=1
+      SEEN_CURL=1
+      continue
+      ;;
+    '<!-- DEVBOX_CURL_END -->')
+      [ "$IN_CURL" -eq 1 ] || { echo "ERROR: unmatched DEVBOX_CURL end marker"; exit 1; }
+      IN_CURL=0
+      printf '%s\n' "$line"
+      continue
+      ;;
+  esac
+  [ "$IN_CURL" = "0" ] || continue
+  printf '%s\n' "$line"
+done < "$README" > "$README_TMP"
+[ "$SEEN_CURL" -eq 1 ] && [ "$IN_CURL" -eq 0 ] \
+  || { echo "ERROR: could not refresh the complete README curl block"; exit 1; }
+chmod --reference="$README" "$README_TMP"
+chown --reference="$README" "$README_TMP"
+
+mv "$BOOTSTRAP_TMP" "$BOOTSTRAP"
+BOOTSTRAP_TMP=""
+mv "$README_TMP" "$README"
+README_TMP=""
 trap - EXIT
 
-printf 'OK — cloud-init/user-data.txt targets https://github.com/%s (ref: %s)\n' "$REPO" "$BRANCH"
+printf 'OK — install.sh targets https://github.com/%s (ref: %s)\n' "$REPO" "$REF"
 printf 'Embedded %s provisioning file hashes.\n' "$(printf '%s\n' "$MANIFEST" | wc -l)"
+printf 'Bootstrap SHA-256: %s (README.md updated)\n' "$BOOTSTRAP_SHA256"
 printf 'Next: review and stage files explicitly, then commit && push (the repo must be public).\n'
-printf 'Then copy cloud-init/user-data.txt as user data when creating a server — see docs/.\n'
+printf 'Then use the README curl quickstart or pass install.sh as cloud-init user data.\n'
