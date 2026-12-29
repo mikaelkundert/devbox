@@ -42,7 +42,11 @@ the only supported version.
 | Patching | unattended-upgrades (security only) | system | — |
 
 The `developer` user: uid/gid 1000 on fresh boxes, `/bin/bash`, member of
-`users` (+ `docker`). No sudo — admin work happens as root.
+`users` (+ `docker`). No sudo — admin work happens as root. However, the
+`docker` group grants root-equivalent control of the rootful Docker daemon
+inside the devbox; “no sudo” does not mean “no root-equivalent access.”
+On LXC/LXD, this is container-level access and does not by itself grant access
+to the LXD host.
 
 ## How it works
 
