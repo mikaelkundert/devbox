@@ -56,12 +56,24 @@ DEVBOX_BACKUP_KEEP_DAILY="${DEVBOX_BACKUP_KEEP_DAILY:-7}"
 DEVBOX_BACKUP_KEEP_WEEKLY="${DEVBOX_BACKUP_KEEP_WEEKLY:-4}"
 DEVBOX_BACKUP_KEEP_MONTHLY="${DEVBOX_BACKUP_KEEP_MONTHLY:-6}"
 DEVBOX_BACKUP_LIST_LAST="${DEVBOX_BACKUP_LIST_LAST:-30}"
+DEVBOX_BACKUP_CONNECT_TIMEOUT="${DEVBOX_BACKUP_CONNECT_TIMEOUT:-15}" # seconds per SSH connect attempt (host-key probe, connection check)
 
 log() { printf '[devbox-backup] %s\n' "$*"; }
 die() { printf '[devbox-backup] ERROR: %s\n' "$*" >&2; exit 1; }
 
+# The server host key is fetched with a no-auth SSH probe into a temporary
+# known_hosts file. ssh-keyscan held this role until openssh-client 10.2p1
+# (Ubuntu 26.04): under any terminal (pty) it either dies instantly and
+# silently or rewrites its own stdout to /dev/null, and this pinning step is
+# interactive by definition — so a fresh box's wizard could never capture a
+# key. The probe connects with BatchMode and every authentication method
+# disabled: the key exchange records the server's ED25519 host key, then the
+# connection ends at the auth phase with Permission denied — no password can
+# be (or is) sent. The key stays in the temporary file until the fingerprint
+# is independently confirmed below; only then is it pinned.
 verify_storage_box_host_key() {
-  local host="$1" port="$2" scan_file expected='' actual expected_sorted known_hosts_tmp
+  local host="$1" port="$2" boxuser="${3:-}" target attempt=0 probe_out \
+        scan_file known_hosts_tmp expected='' actual expected_sorted
   if [ ! -t 0 ]; then
     die "Storage Box host key is not pinned — run the wizard interactively and verify the fingerprint out of band"
   fi
@@ -70,11 +82,39 @@ verify_storage_box_host_key() {
   chmod 700 "$CONFIG_DIR"
   scan_file="$(mktemp "${CONFIG_DIR}/hostkey-scan.XXXXXX")"
   known_hosts_tmp="$(mktemp "${CONFIG_DIR}/known_hosts.XXXXXX")"
-  if ! ssh-keyscan -T 10 -p "$port" -t ed25519 "$host" > "$scan_file" 2>/dev/null \
-       || [ ! -s "$scan_file" ]; then
-    rm -f "$scan_file" "$known_hosts_tmp"
-    die "could not retrieve the Storage Box ED25519 host key from ${host}:${port}"
-  fi
+  target="${boxuser:+${boxuser}@}${host}"
+
+  # Fresh boxes probe within minutes of first boot — exactly when short
+  # network blips happen — so retry before believing the endpoint broken.
+  while :; do
+    attempt=$((attempt + 1))
+    probe_out="$(ssh -F /dev/null -o BatchMode=yes \
+      -o PubkeyAuthentication=no -o PasswordAuthentication=no \
+      -o KbdInteractiveAuthentication=no -o HostKeyAlgorithms=ssh-ed25519 \
+      -o StrictHostKeyChecking=accept-new \
+      -o UserKnownHostsFile="$scan_file" -o GlobalKnownHostsFile=/dev/null \
+      -o "ConnectTimeout=${DEVBOX_BACKUP_CONNECT_TIMEOUT}" \
+      -p "$port" "$target" true 2>&1 || true)"
+    if [ -s "$scan_file" ]; then
+      break
+    fi
+    if [ "$attempt" -ge 3 ]; then
+      printf '%s\n' "$probe_out" >&2
+      rm -f "$scan_file" "$known_hosts_tmp"
+      case "$probe_out" in
+        *"Could not resolve"*)
+          die "could not resolve Storage Box host ${host} — check the spelling and this box's DNS" ;;
+        *"refused"*|*"timed out"*|*"No route"*|*"Network is unreachable"*)
+          die "could not reach ${host}:${port} for the host key — enable 'SSH support' (plus 'External reachability' for off-Hetzner access) on the Storage Box in the Hetzner Console; also check the SSH port and any outbound firewall" ;;
+        *"Permission denied"*)
+          die "the endpoint answered but recorded no ED25519 host key — unexpected; no password was sent" ;;
+        *)
+          die "could not retrieve the Storage Box ED25519 host key from ${host}:${port} — see the ssh output above" ;;
+      esac
+    fi
+    log "host key probe failed (attempt ${attempt}/3), retrying: ${probe_out%%$'\n'*}"
+    sleep 2
+  done
   actual="$(ssh-keygen -lf "$scan_file" -E sha256 | awk '{print $2}' | sort -u)"
   if [ -z "$actual" ]; then
     rm -f "$scan_file" "$known_hosts_tmp"
@@ -366,7 +406,7 @@ load_config() {
   validate_config
   clear_legacy_auth
   if [ ! -s "$KNOWN_HOSTS_FILE" ]; then
-    verify_storage_box_host_key "$DEVBOX_BACKUP_HOST" "$DEVBOX_BACKUP_PORT"
+    verify_storage_box_host_key "$DEVBOX_BACKUP_HOST" "$DEVBOX_BACKUP_PORT" "$DEVBOX_BACKUP_USER"
   fi
   migrate_legacy_config
   export BORG_REPO="$DEVBOX_BACKUP_REPOSITORY"
@@ -513,7 +553,7 @@ wizard() {
   case "$boxuser" in -*|*[!A-Za-z0-9_@:./+%-]*) die 'unsafe Storage Box username' ;; esac
   case "$portno" in ''|*[!0-9]*) die 'SSH port must be numeric' ;; esac
 
-  verify_storage_box_host_key "$host" "$portno"
+  verify_storage_box_host_key "$host" "$portno" "$boxuser"
 
   printf '\n── Backup identity ──\n'
   read -r -p "profile name (this box's identity in the repository — reuse a previous box's name to continue its backups)${d_profile:+ [${d_profile}]}: " profile
@@ -538,7 +578,7 @@ wizard() {
   # Connection check with translated failure hints. The same forced
   # password-only options are used for every subsequent borg connection.
   printf '\n── Connection check ──\n'
-  SSHCOMMON=(-p "$portno" "${SSH_PASSWORD_OPTIONS[@]}" -o ConnectTimeout=15)
+  SSHCOMMON=(-p "$portno" "${SSH_PASSWORD_OPTIONS[@]}" -o "ConnectTimeout=${DEVBOX_BACKUP_CONNECT_TIMEOUT}")
   if probe_out="$(run_ssh_password "${SSHCOMMON[@]}" \
                    "${boxuser}@${host}" "$rpath" --version </dev/null 2>&1)"; then
     log "auth OK — remote: ${probe_out}"

@@ -152,7 +152,7 @@ below for reusable templates or reproducible installations.
 <!-- DEVBOX_CURL_BEGIN -->
 ```bash
 curl -fsSL "https://raw.githubusercontent.com/mikaelkundert/devbox/main/install.sh" -o /tmp/devbox-install.sh
-echo '52f237921a5dec128d95ce12d991d4d7d619e5209c66855deae40dd80f107443  /tmp/devbox-install.sh' | sha256sum -c -
+echo 'f9188699f266f0397a48799a6f9c3eddb8e6d2d5cc09762a87da97ae76ffdcad  /tmp/devbox-install.sh' | sha256sum -c -
 sudo bash /tmp/devbox-install.sh
 ```
 <!-- DEVBOX_CURL_END -->

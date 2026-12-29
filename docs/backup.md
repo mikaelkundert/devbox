@@ -43,8 +43,10 @@ Run this from an interactive terminal. The wizard asks for:
 - **host** — `u123456`, `u123456.your-storagebox.de`, or a sub-account host
   (a bare account id is completed with `.your-storagebox.de`),
 - **SSH host-key fingerprint** — before prompting for or sending the password,
-  the wizard scans the endpoint and requires the ED25519 SHA256 fingerprint(s)
-  to be confirmed against a trusted Hetzner source. Do not treat the fingerprint
+  the wizard probes the endpoint over SSH — a connection with every
+  authentication method disabled, so it cannot send a secret — and records
+  the server's ED25519 public host key, whose SHA256 fingerprint(s) must be
+  confirmed against a trusted Hetzner source. Do not treat the fingerprint
   shown by the wizard itself as trusted. This pins the **server's public host
   key**; it is not a client login credential,
 - **username** — the account you connect with (main or sub-account name),
@@ -60,8 +62,12 @@ and checks the remote borg version → attaches to or creates the repository
 `./devbox/<profile>` (encryption `repokey-blake2`) → writes only non-secret
 endpoint settings to `~/.config/devbox-backup/config` (mode 600) → takes the
 first backup. It does **not** generate a client key or run `install-ssh-key`
-and `ssh-copy-id`. Fingerprint verification still uses `ssh-keygen` to inspect
-the server's public host key. When creating a new repository, the wizard asks
+and `ssh-copy-id`. The host key is fetched by a no-auth SSH probe (BatchMode,
+all authentication methods disabled), which replaces `ssh-keyscan` —
+`openssh-client` 10.2p1 (Ubuntu 26.04) breaks `ssh-keyscan` in terminal
+contexts, and this step is interactive by definition. Fingerprint verification
+still uses `ssh-keygen` to inspect the
+server's public host key. When creating a new repository, the wizard asks
 for the borg passphrase a second time to confirm it; attaching to an existing
 repository uses the single prompt (apart from explicit wrong-passphrase retries).
 
@@ -76,6 +82,12 @@ memory/environment; this is not a defense against a fully compromised box.
 > apt-packaged borg — if Hetzner ever changes what's on offer:
 > `DEVBOX_BACKUP_REMOTE_PATH=borg-1.2 su - developer -c 'devbox-backup wizard'`
 > (or `borg-1.1`).
+
+> **Connect timeout:** each SSH connection the wizard makes (host-key probe
+> and connection check) waits up to 15 seconds per attempt, and the host-key
+> probe retries three times before giving up. Override with
+> `DEVBOX_BACKUP_CONNECT_TIMEOUT=<seconds>`, e.g.
+> `DEVBOX_BACKUP_CONNECT_TIMEOUT=30 su - developer -c 'devbox-backup wizard'`.
 
 **The profile is the box identity, not the hostname:**
 
@@ -247,8 +259,14 @@ parser validation.
   An offline key copy can be made with `borg key export` using the interactive
   maintenance pattern above; put the result somewhere the Storage Box cannot
   reach.
-- **Server host-key pinning remains necessary.** It authenticates the Storage
-  Box to the client and is unrelated to client private-key leakage. Existing
+- **Server host-key pinning remains necessary — more so since client keys
+  were dropped.** It authenticates the Storage Box to the client and is
+  unrelated to client private-key leakage: the two key types solve
+  different problems (**client key** = "who is logging in" — removed;
+  **server host key** = "who are we talking to" — pinned). With password-only
+  authentication and no verified server key, a first-contact impostor would
+  capture the Storage Box password the moment it is typed — on a fresh box's
+  first wizard run, before any other protection exists. Existing
   configurations without a local pin require interactive fingerprint
   verification before connecting; a changed host key must be verified out of
   band before replacing the pin.
@@ -284,6 +302,7 @@ private key can still authenticate outside these utilities.
 | Symptom | Meaning / fix |
 |---|---|
 | `interactive terminal is required` | Run from an interactive SSH/session terminal; saved/environment secrets and `--yes` cannot replace the prompts |
+| `could not retrieve the Storage Box ED25519 host key` or `could not reach u…:23 for the host key` (wizard host-key step) | the wizard's no-auth SSH probe could not reach the Storage Box — read the printed ssh error: `Could not resolve` means a host typo or a DNS problem; `Network is unreachable`/refused/timeout means *SSH support* (or *External reachability*) is disabled in the Hetzner Console, the SSH port is wrong, or an outbound firewall blocks it. The probe retries three times; on a fresh box a momentary blip usually clears — rerun the wizard |
 | `cannot reach u…:23` | *SSH support* (or *External reachability*) disabled in the Hetzner Console |
 | `Permission denied` | wrong Storage Box password or username — sub-accounts connect with their own name; check that the old key is not being used outside the tool |
 | `remote borg 'borg-1.4' not found` | override: `DEVBOX_BACKUP_REMOTE_PATH=borg-1.2` (or `borg-1.1`) in the wizard |

@@ -77,30 +77,69 @@ cat > "$MOCK_BIN/ssh" <<'MOCK'
 set -euo pipefail
 : "${TEST_STATE:?}"
 printf '%s\n' "$*" >> "$TEST_STATE/ssh-args"
-for arg in "$@"; do
-  case "$arg" in
+port=23
+khfile=''
+probing=0
+target=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     -i|install-ssh-key)
-      printf 'forbidden SSH argument: %s\n' "$arg" >&2
+      printf 'forbidden SSH argument: %s\n' "$1" >&2
       exit 97
+      ;;
+    -p)
+      port="${2-23}"
+      shift 2
+      ;;
+    -o)
+      case "${2-}" in
+        UserKnownHostsFile=*) khfile="${2#UserKnownHostsFile=}" ;;
+        StrictHostKeyChecking=accept-new) probing=1 ;;
+      esac
+      shift 2
+      ;;
+    -F)
+      shift 2
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      if [ -z "$target" ]; then target="$1"; fi
+      shift
       ;;
   esac
 done
+if [ "$probing" -eq 1 ] && [ -n "$khfile" ]; then
+  # Host-key probe: record the fixture key, then fail where the real probe
+  # fails too — the auth phase, with no usable method. An unreachable
+  # endpoint records nothing, which is what the wizard's retries and its
+  # distinct failure hints key off.
+  if [ -e "$TEST_STATE/ssh_probe_refused" ] \
+     || { [ -e "$TEST_STATE/ssh_probe_flaky" ] && [ ! -e "$TEST_STATE/ssh_probe_flaky_done" ]; }; then
+    touch "$TEST_STATE/ssh_probe_flaky_done"
+    printf 'ssh: connect to host %s port %s: Network is unreachable\n' "${target#*@}" "$port" >&2
+    exit 255
+  fi
+  printf '[%s]:%s ssh-ed25519 AAAAFIXTURE\n' "${target#*@}" "$port" > "$khfile"
+  printf '%s: Permission denied (publickey,password).\n' "$target" >&2
+  exit 255
+fi
 printf 'borg 1.4 mock\n'
 MOCK
 
+# ssh-keyscan must never be invoked by these tools — this is the exact blind
+# spot that hid the openssh-client 10.2p1 terminal bug: openssh-client 10.2p1
+# (Ubuntu 26.04) dies silently or discards its own output whenever stdin is a
+# terminal, which is why the tools fetch the host key with a no-auth ssh
+# probe instead. Keep a tripwire, not a functioning mock.
 cat > "$MOCK_BIN/ssh-keyscan" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
-port=23
-host=''
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -p) port="$2"; shift 2 ;;
-    -T|-t) shift 2 ;;
-    *) host="$1"; shift ;;
-  esac
-done
-printf '[%s]:%s ssh-ed25519 AAAAFIXTURE\n' "$host" "$port"
+: "${TEST_STATE:?}"
+touch "$TEST_STATE/forbidden-keyscan"
+printf 'ssh-keyscan must not be used by the devbox backup tools\n' >&2
+exit 99
 MOCK
 
 cat > "$MOCK_BIN/ssh-keygen" <<'MOCK'
@@ -222,7 +261,8 @@ clear_mock_logs() {
     "$CASE_STATE"/ssh-args "$CASE_STATE"/sshpass-args \
     "$CASE_STATE"/sshpass-secret "$CASE_STATE"/sshpass-env "$CASE_STATE"/keygen-args \
     "$CASE_STATE"/forbidden-copy-id "$CASE_STATE"/npm-env "$CASE_STATE"/cargo-env \
-    "$CASE_STATE"/borg-init-env
+    "$CASE_STATE"/borg-init-env "$CASE_STATE"/forbidden-keyscan \
+    "$CASE_STATE"/ssh_probe_flaky_done
 }
 
 assert_sanitized_config() {
@@ -308,6 +348,39 @@ assert_no_key_bootstrap() {
   fi
 }
 
+# The wizard must pin exactly the fixture host key, in the [host]:port
+# known_hosts format the password connections verify against.
+assert_host_key_pin() {
+  local pin="$1/.config/devbox-backup/known_hosts"
+  grep -Fxq '[u123456.your-storagebox.de]:23 ssh-ed25519 AAAAFIXTURE' "$pin" || {
+    echo "FAIL: host key pin missing or wrong in $pin" >&2
+    exit 1
+  }
+}
+
+assert_no_forbidden_keyscan() {
+  if [ -e "$1/forbidden-keyscan" ]; then
+    echo 'FAIL: the tools invoked ssh-keyscan (tripwire fired)' >&2
+    exit 1
+  fi
+}
+
+# The host-key probe must offer no authentication method at all and carry no
+# secret on any ssh command line.
+assert_probe_options() {
+  local state="$1"
+  grep -q 'BatchMode=yes' "$state/ssh-args"
+  grep -q 'PasswordAuthentication=no' "$state/ssh-args"
+  grep -q 'PubkeyAuthentication=no' "$state/ssh-args"
+  grep -q 'KbdInteractiveAuthentication=no' "$state/ssh-args"
+  grep -q 'HostKeyAlgorithms=ssh-ed25519' "$state/ssh-args"
+  grep -q 'StrictHostKeyChecking=accept-new' "$state/ssh-args"
+  if grep -Fq 'wizard-box' "$state/ssh-args"; then
+    echo 'FAIL: a storage-box password reached an ssh command line' >&2
+    exit 1
+  fi
+}
+
 # Fresh backup wizard: verify host key, prompt twice, confirm a new repository
 # passphrase, and back up without generating/installing a client key or saving
 # either secret. An orphaned recognized key is cleaned before the first run.
@@ -339,6 +412,9 @@ grep -Fxq 'SSH_ASKPASS=' "$CASE_STATE/sshpass-env"
 grep -Fxq 'SSH_ASKPASS_REQUIRE=never' "$CASE_STATE/sshpass-env"
 grep -Fq 'confirm borg repository passphrase' "$TEST_ROOT/fresh-backup.log"
 assert_no_key_bootstrap "$CASE_STATE" "$CASE_HOME"
+assert_host_key_pin "$CASE_HOME"
+assert_no_forbidden_keyscan "$CASE_STATE"
+assert_probe_options "$CASE_STATE"
 assert_no_secret_output "$TEST_ROOT/fresh-backup.log" wizard-box wizard-borg
 echo '== PASS: fresh backup wizard is password-only and stores no secrets =='
 
@@ -353,6 +429,9 @@ assert_sanitized_config "$CASE_HOME"
 assert_runtime_secrets "$CASE_STATE" wizard-box wizard-borg
 assert_password_only_rsh "$CASE_STATE"
 assert_no_key_bootstrap "$CASE_STATE" "$CASE_HOME"
+assert_host_key_pin "$CASE_HOME"
+assert_no_forbidden_keyscan "$CASE_STATE"
+assert_probe_options "$CASE_STATE"
 for pattern in \
   'sh:.config/devbox-backup/config' \
   'sh:.config/devbox-backup/config.*' \
@@ -376,6 +455,8 @@ run_interactive "$CASE_HOME" "$CASE_STATE" \
   "bash /work/bin/devbox-restore --dry-run --archive newbox-20260101T000000Z --dest $CASE_HOME/out --yes"
 assert_sanitized_config "$CASE_HOME"
 assert_runtime_secrets "$CASE_STATE" wizard-box wizard-borg
+assert_host_key_pin "$CASE_HOME"
+assert_no_forbidden_keyscan "$CASE_STATE"
 [ ! -e "$CASE_HOME/out" ]
 grep -Eq '^extract .*--dry-run' "$CASE_STATE/borg-args"
 grep -Fq 'dry run complete — no archive files were extracted' "$TEST_ROOT/fresh-restore-dry-run.log"
@@ -385,6 +466,49 @@ if grep -Fq 'nothing was written' "$TEST_ROOT/fresh-restore-dry-run.log"; then
 fi
 assert_no_secret_output "$TEST_ROOT/fresh-restore-dry-run.log" wizard-box wizard-borg
 echo '== PASS: first-run dry-run reports extraction accurately =='
+
+# A transient first contact (fresh-box network blips) must not kill the
+# wizard: the host-key probe retries and completes on the second attempt.
+new_case hostkey-probe-transient 'newbox-20260101T000000Z'
+touch "$CASE_STATE/ssh_probe_flaky"
+chown developer:developer "$CASE_STATE/ssh_probe_flaky"
+run_interactive "$CASE_HOME" "$CASE_STATE" \
+  $'u123456\n\n\nSHA256:fixture-host\nnewbox\nwizard-box\nwizard-borg\n' \
+  "$TEST_ROOT/hostkey-probe-transient.log" \
+  "bash /work/bin/devbox-restore --archive newbox-20260101T000000Z --dest $CASE_HOME/out --yes"
+assert_sanitized_config "$CASE_HOME"
+assert_runtime_secrets "$CASE_STATE" wizard-box wizard-borg
+assert_host_key_pin "$CASE_HOME"
+assert_no_forbidden_keyscan "$CASE_STATE"
+assert_probe_options "$CASE_STATE"
+grep -Fq 'host key probe failed (attempt 1/3), retrying' "$TEST_ROOT/hostkey-probe-transient.log"
+grep -Fq 'Network is unreachable' "$TEST_ROOT/hostkey-probe-transient.log"
+assert_no_secret_output "$TEST_ROOT/hostkey-probe-transient.log" wizard-box wizard-borg
+echo '== PASS: host-key probe retries absorb a transient first contact =='
+
+# An unreachable Storage Box kills the wizard before any secret is asked,
+# with the raw ssh error and the Hetzner 'SSH support' hint.
+new_case hostkey-probe-refused 'newbox-20260101T000000Z'
+touch "$CASE_STATE/ssh_probe_refused"
+chown developer:developer "$CASE_STATE/ssh_probe_refused"
+if run_interactive "$CASE_HOME" "$CASE_STATE" \
+  $'u123456\n\n\n' \
+  "$TEST_ROOT/hostkey-probe-refused.log" \
+  "bash /work/bin/devbox-restore --archive newbox-20260101T000000Z --dest $CASE_HOME/out --yes"; then
+  echo 'FAIL: the wizard completed against an unreachable Storage Box' >&2
+  exit 1
+fi
+grep -Fq 'Network is unreachable' "$TEST_ROOT/hostkey-probe-refused.log"
+grep -Fq "enable 'SSH support'" "$TEST_ROOT/hostkey-probe-refused.log"
+grep -Fq 'could not reach u123456.your-storagebox.de:23' "$TEST_ROOT/hostkey-probe-refused.log"
+[ ! -e "$CASE_HOME/.config/devbox-backup/known_hosts" ]
+[ ! -e "$CASE_STATE/borg-args" ]
+[ ! -e "$CASE_STATE/sshpass-args" ]
+if grep -Fq 'Storage Box password' "$TEST_ROOT/hostkey-probe-refused.log"; then
+  echo 'FAIL: a password prompt appeared before the host key was pinned' >&2
+  exit 1
+fi
+echo '== PASS: unreachable Storage Box fails before any secret is prompted =='
 
 # Legacy key config is migrated before Borg runs. The config itself tries to
 # suppress prompts with SECRETS_READY=1; that must not work.
