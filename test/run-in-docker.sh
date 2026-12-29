@@ -16,6 +16,10 @@
 # The state file must also carry REAL tool versions: a tool that a scripted
 # (non-interactive) login shell cannot see degrades to "n/a" there — an
 # existence-only state check once let exactly that slip through.
+# The login shell banner is asserted too: `su - developer` (how both
+# runbooks become the developer, and su has no pam_motd) must print it in a
+# real interactive login shell, while scripted `su - developer -c` stays
+# clean — run_as_developer captures would be polluted otherwise.
 # Bootstrap/manifest and artifact tamper fixtures live in run-bootstrap.sh and
 # run-integrity.sh respectively; this test exercises real upstream installs.
 set -euo pipefail
@@ -159,4 +163,17 @@ FAKE_NVM
   # double run above already proved it converges to a no-op.
   test "$(cat /etc/timezone 2>/dev/null)" = "Europe/Helsinki"
   echo "== PASS: timezone set (Europe/Helsinki) =="
+
+  # Login-shell banner: `su - developer` is how the runbooks become the
+  # developer after `ssh root@` and under `lxc exec devbox -- su -
+  # developer`, and su has no pam_motd — so the /etc/profile.d hook must
+  # print the banner in a real interactive login shell. `script` lends the
+  # pty (bsdutils is Priority: required); the piped `exit` logs back out
+  # again. The scripted non-interactive login shells every module relies on
+  # must stay silent.
+  test -f /etc/profile.d/devbox-banner.sh
+  LOGIN_BANNER="$(printf 'exit\n' | script -qec 'su - developer' /dev/null | tr -d '\r')"
+  test "$(grep -c 'ephemeral by design' <<<"$LOGIN_BANNER")" -eq 1
+  test -z "$(su - developer -c true)"
+  echo "== PASS: banner in developer login shells, silent when scripted =="
 EOF

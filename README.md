@@ -40,7 +40,7 @@ version.
 | Firewall | ufw: deny incoming, allow OpenSSH only | system | `ufw allow` / `ufw delete allow` |
 | Timezone | `Europe/Helsinki` (knob: `DEVBOX_TIMEZONE`) — via `timedatectl`; the systemd-less test container uses direct `/etc` writes | system | re-run `install.sh` |
 | Home backups | borg → Storage Box (SSH :23); wizard in `devbox-backup` | `~developer/.config/devbox-backup` | `devbox-backup wizard` |
-| Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` + a guarded `/etc/bash.bashrc` hook for `lxc exec` shells (stock MOTD noise disabled) | system | re-run `install.sh` |
+| Login banner | `bin/devbox-banner` via `/etc/update-motd.d/99-devbox` + guarded `/etc/bash.bashrc` and `/etc/profile.d` hooks for `lxc exec` and `su - developer` shells (stock MOTD noise disabled) | system | re-run `install.sh` |
 | Patching | unattended-upgrades (security only) | system | — |
 
 The `developer` user: uid/gid 1000 on fresh boxes, `/bin/bash`, member of
@@ -152,7 +152,7 @@ below for reusable templates or reproducible installations.
 <!-- DEVBOX_CURL_BEGIN -->
 ```bash
 curl -fsSL "https://raw.githubusercontent.com/mikaelkundert/devbox/main/install.sh" -o /tmp/devbox-install.sh
-echo 'da31e14734922f833647f45747146df46307c6bbc872d8b7786ebdddc1df583b  /tmp/devbox-install.sh' | sha256sum -c -
+echo 'c16ccc40113b45dd794cacdf015fe19ab14b9fed131771a35dc7bc62d7c9e6a7  /tmp/devbox-install.sh' | sha256sum -c -
 sudo bash /tmp/devbox-install.sh
 ```
 <!-- DEVBOX_CURL_END -->
@@ -293,11 +293,22 @@ age of the last backup. Full runbook: **docs/backup.md**.
 ## Login banner
 
 Every SSH login (root, by design) prints a status banner before the prompt —
-and so does `lxc exec devbox -- bash`: `lxc exec` bypasses PAM (no
-`pam_motd`), so finalize hooks the banner into `/etc/bash.bashrc`, the file
-bash sources for interactive non-login shells. The hook stays silent in
-login shells, SSH sessions, tmux and nested shells, so it never
-double-prints; `devbox-banner` re-renders it on demand, as any user:
+and so does every other way a human reaches a shell. Two of those ways bypass
+PAM, so `pam_motd` cannot serve them and finalize hooks them directly:
+
+- `lxc exec devbox -- bash` spawns an interactive non-login shell: the hook
+  finalize appends to `/etc/bash.bashrc`, the file bash sources for that
+  shell class.
+- `su - developer` — after an SSH root login, or as
+  `lxc exec devbox -- su - developer` — starts an interactive login shell:
+  finalize installs `/etc/profile.d/devbox-banner.sh`, which `/etc/profile`
+  sources, firing only when `su` started the shell — `ssh`, console `login`
+  and other PAM-served logins already got the banner from `pam_motd`, so
+  they don't print it twice.
+
+Both hooks stay silent in SSH sessions, console logins, tmux and nested
+shells, so the banner never double-prints; `devbox-banner` re-renders it on
+demand, as any user:
 
 - host facts — OS, kernel, uptime/load, memory/swap, disk
 - toolchain health — node, npm, rustc, opencode versions (one `su -`
@@ -354,7 +365,7 @@ Environment variables (set before running `install.sh`, or edit
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
 | `DEVBOX_TEST_MODE` | `0` | container-friendly: skip swap/ufw/docker |
 | `DEVBOX_PROVIDERS` | `hetzner scaleway verda` | provider ids shown in the login banner's auth hints (read by `devbox-banner`) |
-| `DEVBOX_BANNER_IN_SHELL` | `1` | read by the `/etc/bash.bashrc` hook: `0` disables the banner under `lxc exec`; export `DEVBOX_BANNER_SHOWN=1` to silence a single session |
+| `DEVBOX_BANNER_IN_SHELL` | `1` | read by the `/etc/bash.bashrc` and `/etc/profile.d/devbox-banner.sh` hooks: `0` disables the banner under `lxc exec` and on `su - developer` logins (`su -` resets the environment, so set it in `/etc/environment`, which su's pam_env loads, or pass `su -w DEVBOX_BANNER_IN_SHELL - developer`); export `DEVBOX_BANNER_SHOWN=1` to silence a session's nested shells |
 | `DEVBOX_BACKUP_STALE_DAYS` | `7` | login banner: backup age in days counted as OVERDUE (read by `devbox-banner`; the wizard's own knobs live in `devbox-backup help`) |
 
 ## Testing without a server

@@ -44,7 +44,9 @@ skip; anything that cannot run in a container must guard itself with
 self-skip via `in_container`, and docker runs only under security.nesting
 (which the docker module prints on failure). The test also asserts the
 written state summary carries real tool versions — a tool only visible to
-interactive shells degrades to `n/a` there.
+interactive shells degrades to `n/a` there. And it asserts the login-shell
+banner: an interactive `su - developer` (no pam_motd there) prints it once
+via /etc/profile.d, while scripted `su - developer -c` stays silent.
 
 ## How it fits together
 
@@ -58,7 +60,9 @@ scripts/modules/NN-*.sh → 90-finalize
 installs bin/devbox-* to /usr/local/bin, slims Ubuntu's stock MOTD, points
 /etc/update-motd.d/99-devbox at devbox-banner (the login status banner),
 appends a guarded banner hook to /etc/bash.bashrc (lxc exec shells have no
-PAM, so only the bashrc path reaches them), and writes
+PAM, so only the bashrc path reaches them), installs
+/etc/profile.d/devbox-banner.sh (interactive login shells started by `su -`,
+which has no pam_motd either), and writes
 /var/lib/devbox-setup/state.
 
 ## Conventions
@@ -81,8 +85,9 @@ PAM, so only the bashrc path reaches them), and writes
   OPENCODE_ARCHIVE/OPENCODE_SUMS_SHA256 in 50-opencode;
   DEVBOX_FORCE_OS in 00-preflight;
   DEVBOX_PROVIDERS in bin/devbox-banner (login-banner provider hints);
-  DEVBOX_BANNER_IN_SHELL/DEVBOX_BANNER_SHOWN in the /etc/bash.bashrc hook
-  90-finalize appends (lxc-exec banner off/silent).
+  DEVBOX_BANNER_IN_SHELL/DEVBOX_BANNER_SHOWN in the /etc/bash.bashrc and
+  /etc/profile.d/devbox-banner.sh hooks 90-finalize installs (lxc-exec
+  and su - login-shell banner off/silent).
   No hardcoded versions inside modules.
 - **bin/** holds standalone day-2 utilities: devbox-info and devbox-banner
   (read-only, any user), devbox-update (root).
@@ -105,6 +110,10 @@ PAM, so only the bashrc path reaches them), and writes
   returns from Ubuntu's stock ~/.bashrc before the bottom-of-file hooks —
   the modules therefore also mirror their hooks into ~/.profile, which
   every login shell sources in full.
+- The /etc/profile.d banner hook leans on that same distinction: it prints
+  only in interactive (`$-`) login shells whose parent is `su`
+  (`/proc/$PPID/comm`), so scripted `su - developer -c` output stays clean
+  and pam_motd-served logins (ssh, console) never double-print.
 - apt can be briefly locked by unattended-upgrades right after boot — that is
   why the retry-wrapped helpers exist.
 - The bootstrap chain fetches from the **published GitHub main branch**, but
