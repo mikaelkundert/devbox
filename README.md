@@ -135,8 +135,12 @@ port 23** (WebDAV cannot host a borg repository — no real locking means
 corruption — so SSH is the transport, not a fallback).
 
 - **First run is a wizard** (`su - developer -c 'devbox-backup'`): asks for
-  the box host, account and password — the password is used once to install
-  a generated SSH key via Hetzner's `install-ssh-key`, then discarded. The
+  the box host, account and password. Before sending the password, it requires
+  you to verify the Storage Box SSH host-key fingerprint using a trusted
+  Hetzner source; the verified key is pinned in `~/.config/devbox-backup/`.
+  The password is used once to install a generated SSH key via Hetzner's
+  `install-ssh-key`, then discarded by default; only the explicit
+  persistent-password fallback stores it in the mode-600 config. The
   repository passphrase (**cannot be recovered**) and the endpoint stay in
   `~/.config/devbox-backup/config`, mode 600.
 - **The profile is the box identity, not the hostname.** Repositories live at

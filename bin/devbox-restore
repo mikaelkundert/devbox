@@ -25,10 +25,52 @@ CONFIG_DIR="$HOME/.config/devbox-backup"
 CONFIG_FILE="$CONFIG_DIR/config"
 STATUS_FILE="$CONFIG_DIR/status"
 KEY_FILE="$CONFIG_DIR/id_ed25519"
+KNOWN_HOSTS_FILE="$CONFIG_DIR/known_hosts"
 MANIFEST_DIR="$CONFIG_DIR/manifests"
 
 log() { printf '[devbox-restore] %s\n' "$*"; }
 die() { printf '[devbox-restore] ERROR: %s\n' "$*" >&2; exit 1; }
+
+verify_storage_box_host_key() {
+  local host="$1" port="$2" scan_file expected='' actual expected_sorted known_hosts_tmp
+  if [ ! -t 0 ]; then
+    die "Storage Box host key is not pinned — run the wizard interactively and verify the fingerprint out of band"
+  fi
+
+  mkdir -p "$CONFIG_DIR"
+  chmod 700 "$CONFIG_DIR"
+  scan_file="$(mktemp "${CONFIG_DIR}/hostkey-scan.XXXXXX")"
+  known_hosts_tmp="$(mktemp "${CONFIG_DIR}/known_hosts.XXXXXX")"
+  if ! ssh-keyscan -T 10 -p "$port" -t ed25519 "$host" > "$scan_file" 2>/dev/null \
+       || [ ! -s "$scan_file" ]; then
+    rm -f "$scan_file" "$known_hosts_tmp"
+    die "could not retrieve the Storage Box ED25519 host key from ${host}:${port}"
+  fi
+  actual="$(ssh-keygen -lf "$scan_file" -E sha256 | awk '{print $2}' | sort -u)"
+  if [ -z "$actual" ]; then
+    rm -f "$scan_file" "$known_hosts_tmp"
+    die "could not calculate the Storage Box host key fingerprint"
+  fi
+
+  printf '\nVerify the ED25519 fingerprint(s) below using a trusted Hetzner source.\n'
+  printf 'Do not trust a fingerprint obtained only from this connection:\n%s\n' "$actual"
+  if ! read -r -p 'Enter the independently verified fingerprint(s), comma-separated: ' expected; then
+    rm -f "$scan_file" "$known_hosts_tmp"
+    die "host key fingerprint confirmation cancelled"
+  fi
+  expected="${expected//[[:space:]]/}"
+  expected_sorted="$(printf '%s\n' "$expected" | tr ',' '\n' | sed '/^$/d' | sort -u)"
+  if [ -z "$expected_sorted" ] || [ "$expected_sorted" != "$actual" ]; then
+    rm -f "$scan_file" "$known_hosts_tmp"
+    die "Storage Box host key fingerprint did not match; no password was sent"
+  fi
+
+  awk -v endpoint="[$host]:$port" '$1 !~ /^#/ { print endpoint, $2, $3 }' \
+    "$scan_file" > "$known_hosts_tmp"
+  rm -f "$scan_file"
+  chmod 600 "$known_hosts_tmp"
+  mv "$known_hosts_tmp" "$KNOWN_HOSTS_FILE"
+}
 
 [ "$(id -u)" -ne 0 ] \
   || die "run as the ${DEVBOX_USER} user, not root — ssh in as root, then: su - ${DEVBOX_USER} -c 'devbox-restore'"
@@ -63,10 +105,17 @@ load_config() {
   if [ -z "${DEVBOX_BACKUP_REPOSITORY:-}" ]; then
     die "config lacks DEVBOX_BACKUP_REPOSITORY — re-run the wizard: devbox-backup wizard"
   fi
+  if [ ! -s "$KNOWN_HOSTS_FILE" ]; then
+    verify_storage_box_host_key "${DEVBOX_BACKUP_HOST:?}" "${DEVBOX_BACKUP_PORT:?}"
+  fi
   export BORG_REPO="$DEVBOX_BACKUP_REPOSITORY"
   export BORG_REMOTE_PATH="${DEVBOX_BACKUP_REMOTE_PATH:?}"
   export BORG_PASSPHRASE="${BORG_PASSPHRASE:-}"
-  export BORG_RSH="${BORG_RSH:?}"
+  if [ "${DEVBOX_BACKUP_AUTH:-key}" = password ]; then
+    export BORG_RSH="sshpass -e ssh -o PubkeyAuthentication=no -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
+  else
+    export BORG_RSH="ssh -i ${DEVBOX_BACKUP_KEY:-$KEY_FILE} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
+  fi
   if [ -n "${DEVBOX_BACKUP_PASSWORD:-}" ]; then
     export SSHPASS="$DEVBOX_BACKUP_PASSWORD"
   fi
@@ -145,6 +194,8 @@ wizard() {
   read -r -p "SSH port [${d_port}]: " portno
   portno="${portno:-$d_port}"
 
+  verify_storage_box_host_key "$host" "$portno"
+
   read -r -p "profile to restore from (the previous box's profile name)${d_profile:+ [${d_profile}]}: " profile
   profile="${profile:-$d_profile}"
   if [ -z "$profile" ]; then
@@ -161,7 +212,8 @@ wizard() {
     die "empty password — aborting (nothing was written)"
   fi
 
-  SSHCOMMON=(-p "$portno" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15
+  SSHCOMMON=(-p "$portno" -o UserKnownHostsFile="$KNOWN_HOSTS_FILE"
+             -o StrictHostKeyChecking=yes -o ConnectTimeout=15
              -o NumberOfPasswordPrompts=1 -o PubkeyAuthentication=no
              -o PreferredAuthentications=password)
   if probe_out="$(SSHPASS="$boxpass" sshpass -e ssh "${SSHCOMMON[@]}" \
@@ -193,7 +245,8 @@ wizard() {
     log "install-ssh-key did not work — falling back to ssh-copy-id"
     log "(it REPLACES the storage box's authorized_keys — fine on a dedicated sub-account)"
     if ! sshpass -e ssh-copy-id -i "${KEY_FILE}.pub" -s -p "$portno" \
-          -o StrictHostKeyChecking=accept-new "${boxuser}@${host}" </dev/null; then
+          -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes \
+          "${boxuser}@${host}" </dev/null; then
       die "could not install the SSH key — verify SSH support is enabled for this Storage Box"
     fi
   fi
@@ -203,7 +256,8 @@ wizard() {
     log "verifying key-based login (attempt ${attempt}/3)…"
     if [ "$attempt" -gt 1 ]; then sleep 5; fi
     if ssh -p "$portno" -i "$KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
-         -o StrictHostKeyChecking=accept-new "${boxuser}@${host}" \
+         -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes \
+         "${boxuser}@${host}" \
          "${d_rpath}" --version </dev/null >/dev/null 2>&1; then
       key_ok=1
       break
@@ -235,9 +289,9 @@ wizard() {
   # borg needs the RSH before attach below — the config file is only written
   # afterwards, so export the path/keys here, not just in the config.
   if [ "$auth_mode" = 'key' ]; then
-    borg_rsh="ssh -i ${KEY_FILE} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+    borg_rsh="ssh -i ${KEY_FILE} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
   else
-    borg_rsh="sshpass -e ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new"
+    borg_rsh="sshpass -e ssh -o PubkeyAuthentication=no -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
   fi
   export BORG_RSH="$borg_rsh"
 
