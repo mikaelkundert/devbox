@@ -13,9 +13,14 @@ is identical to the VM providers.**
 Same as the VM providers:
 
 ```bash
-bin/set-repo OWNER/REPO main        # bake your repo URL into the bootstrap chain
-git add -A && git commit && git push  # repo must be public (cloud-init fetches raw URLs)
+bin/set-repo OWNER/REPO main          # target the repo + embed current hashes
+git add <reviewed-files> && git commit && git push  # repo must be public
 ```
+
+After later changes under `scripts/` or `bin/`, rerun `bin/set-repo` before
+committing to refresh the embedded manifest. Create containers with the
+resulting `cloud-init/user-data.txt` copied from a trusted checkout; mismatched
+remote content is rejected before execution.
 
 ## 1. Prerequisites on the host
 

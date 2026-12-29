@@ -7,10 +7,11 @@ shell, no build system.
 
 ## Non-negotiable rules
 
-1. **Any architecture.** Never hardcode an arch — apt resolves per-arch
+1. **Any architecture.** Never assume one arch — apt resolves per-arch
    packages, the Docker repo line carries `$(dpkg --print-architecture)`, and
    nvm/rustup/opencode auto-detect the platform. Architecture is logged in
-   preflight, never rejected.
+   preflight. Unlisted artifact targets require explicit reviewed target/hash
+   overrides; never respond by skipping integrity verification.
 2. **Everything is idempotent.** Detect-then-act (`command -v …`, file checks)
    before doing any work. A re-run must converge to a clean no-op — the
    container test enforces this by running `install.sh` twice.
@@ -28,9 +29,11 @@ shell, no build system.
 
 ```bash
 test/run-in-docker.sh                   # full container test (default ubuntu:26.04, needs Docker)
-shellcheck bin/* cloud-init/*.sh scripts/install.sh scripts/lib/*.sh \
+test/run-bootstrap.sh                  # bootstrap/manifest tamper fixtures
+test/run-integrity.sh                  # Rustup/OpenCode artifact tamper fixtures
+shellcheck bin/* cloud-init/*.txt scripts/install.sh scripts/lib/*.sh \
   scripts/modules/*.sh test/*.sh        # not wired up yet — run it if available
-bin/set-repo OWNER/REPO [branch]        # retarget the bootstrap chain (run from a checkout)
+bin/set-repo OWNER/REPO [branch]        # retarget + refresh embedded hashes (run from a checkout)
 ```
 
 The container test runs `install.sh` twice — the second run must pass as a
@@ -44,10 +47,13 @@ interactive shells degrades to `n/a` there.
 
 ## How it fits together
 
-cloud-init/user-data.txt (`#include` URL) → cloud-init/bootstrap.sh (root, first
-boot: apt git+ca-certificates, clone this repo to /opt/devbox-setup) →
-scripts/install.sh (sources lib/common.sh, logs to /var/log/devbox-setup.log,
-runs modules in lexical order) → scripts/modules/NN-*.sh → 90-finalize
+cloud-init/user-data.txt (self-contained root script with embedded SHA-256
+manifest) → apt git+ca-certificates → clone main into a temporary workspace →
+verify the expected file list and hashes under scripts/ and bin/, rejecting
+changed/missing/extra/symlinked files → install the verified tree at
+/opt/devbox-setup → scripts/install.sh (sources lib/common.sh, logs to
+/var/log/devbox-setup.log, runs modules in lexical order) →
+scripts/modules/NN-*.sh → 90-finalize
 installs bin/devbox-* to /usr/local/bin, slims Ubuntu's stock MOTD, points
 /etc/update-motd.d/99-devbox at devbox-banner (the login status banner),
 appends a guarded banner hook to /etc/bash.bashrc (lxc exec shells have no
@@ -64,11 +70,14 @@ PAM, so only the bashrc path reaches them), and writes
   `require_root`, `apt_update`/`apt_install` (they retry apt-lock races),
   `run_as_developer`, `developer_home`, `os_field`, `skip_in_test`,
   `in_container` (true inside lxc/docker/… — modules that touch
-  host-kernel-global state self-skip with it), `write_state`. Do not
+  host-kernel-global state self-skip with it), `write_state`. Download and
+  artifact checks use scripts/lib/integrity.sh and provisioning.sha256. Do not
   reimplement them or call raw `apt-get` in modules.
 - **Knobs are environment-overridable** and read via `${VAR:-default}`:
-  DEVBOX_USER, NODE_MAJOR, NVM_VERSION, SWAP_SIZE (0 = disable),
-  DEVBOX_TIMEZONE and DEVBOX_TEST_MODE in common.sh;
+  DEVBOX_USER, NODE_MAJOR, NVM_VERSION, RUSTUP_VERSION, OPENCODE_VERSION,
+  SWAP_SIZE (0 = disable), DEVBOX_TIMEZONE and DEVBOX_TEST_MODE in common.sh;
+  RUSTUP_TARGET/RUSTUP_INIT_SHA256 in 40-rust;
+  OPENCODE_ARCHIVE/OPENCODE_SUMS_SHA256 in 50-opencode;
   DEVBOX_FORCE_OS in 00-preflight;
   DEVBOX_PROVIDERS in bin/devbox-banner (login-banner provider hints);
   DEVBOX_BANNER_IN_SHELL/DEVBOX_BANNER_SHOWN in the /etc/bash.bashrc hook
@@ -97,8 +106,11 @@ PAM, so only the bashrc path reaches them), and writes
   every login shell sources in full.
 - apt can be briefly locked by unattended-upgrades right after boot — that is
   why the retry-wrapped helpers exist.
-- The bootstrap chain fetches from the **published GitHub main branch**: changes
-  only reach new servers after commit + push, and the repo must be public.
+- The bootstrap chain fetches from the **published GitHub main branch**, but
+  executes only content matching the copied script's embedded manifest. After
+  changes under `scripts/` or `bin/`, rerun `bin/set-repo` before committing;
+  user-data.txt is the local trust root and is excluded from its own manifest.
+  Changes reach new servers after commit + push, and the repo must be public.
 - Docker's apt channel may lag a brand-new Ubuntu codename; 26-docker.sh falls
   back to the `noble` channel — keep that fallback when touching it.
 

@@ -4,17 +4,19 @@ Utilities and helper scripts to go from **zero → fully provisioned devbox in
 ~4 minutes** on [Hetzner](docs/hetzner.md), [UpCloud](docs/upcloud.md) or
 [LXC/LXD](docs/lxc.md):
 opencode, Node.js (nvm), Rust (rustup), Docker, and everyday CLI tooling —
-injected entirely through a cloud-init `#include` directive that points at
-this repository. Target OS: **Ubuntu 26.04 LTS** (any CPU architecture) —
-the only supported version.
+injected through one self-contained, checksum-verifying cloud-init script.
+Target OS: **Ubuntu 26.04 LTS** (any CPU architecture) — the only supported
+version.
 
 ## Design constraints
 
-1. **Any CPU architecture must be supported.** No script hardcodes an
-   architecture. apt resolves per-arch packages; nvm, rustup, and the
-   opencode installer auto-detect the host platform (exotic architectures
-   may trigger nvm's source-build fallback — slower, but it works); the
-   Docker apt repo line carries `$(dpkg --print-architecture)`.
+1. **Any CPU architecture must be supported.** No script assumes one host
+   architecture. apt resolves per-arch packages; nvm, rustup, and OpenCode
+   detect the host platform and select reviewed artifact hashes for that
+   target (exotic architectures may trigger nvm's source-build fallback).
+   Unlisted targets require explicit reviewed target/hash overrides rather
+   than unverified execution; the Docker repo line carries
+   `$(dpkg --print-architecture)`.
 2. **Devboxes are disposable.** Every environment is a scratch space for one
    development session: *create → verify → develop → push your work →
    destroy*. Nothing on the box is precious; all state that matters lives in
@@ -29,9 +31,9 @@ the only supported version.
 
 | Component | Method | Location | Upgrade path |
 |---|---|---|---|
-| opencode | official installer, as developer | `~developer/.opencode/bin` | `opencode upgrade` / `devbox-update` |
+| opencode | pinned 2.7.0 release artifact, hash-verified, as developer | `~developer/.opencode/bin` | `opencode upgrade` / `devbox-update` |
 | Node.js | nvm (pinned major, default 24 = active LTS), as developer | `~developer/.nvm` | `nvm install <major>` / `devbox-update` |
-| Rust | rustup stable + rustfmt + clippy, as developer | `~developer/.rustup`, `~developer/.cargo` | `rustup update` / `devbox-update` |
+| Rust | hash-verified rustup-init 1.29.4 + stable/rustfmt/clippy, as developer | `~developer/.rustup`, `~developer/.cargo` | `rustup update` / `devbox-update` |
 | Docker CE | official apt repo (any arch) | system | apt / `devbox-update` |
 | Dev CLI basics | apt: build-essential, pkg-config, libssl-dev, ripgrep, fd, jq, fzf, tmux, htop, … | system | apt |
 | Swap | 4 GiB `/swapfile` (tunable; VMs only — containers use host swap) | system | — |
@@ -65,13 +67,13 @@ than treating “no sudo” as isolation.
 
 ```
 server creation (user data)
-        │  cloud-init/user-data.txt
-        │  #include
-        │  https://raw.githubusercontent.com/<OWNER>/<REPO>/main/cloud-init/bootstrap.sh
+        │  cloud-init/user-data.txt (self-contained; embedded SHA-256 manifest)
         ▼
-cloud-init #include handler ──► cloud-init/bootstrap.sh        (runs as root, first boot)
+cloud-init script (root, first boot)
         │  apt: git + ca-certificates
-        │  git clone --depth 1  →  /opt/devbox-setup
+        │  git clone --depth 1 → temporary workspace
+        │  verify expected file list + hashes; reject changes/extras/symlinks
+        │  install only the verified tree → /opt/devbox-setup
         ▼
 scripts/install.sh                                             (fail-fast, logs to /var/log/devbox-setup.log)
         │  modules in order — each idempotent:
@@ -83,15 +85,43 @@ scripts/install.sh                                             (fail-fast, logs 
 ready:  ssh root@IP  →  devbox-info  →  su - developer
 ```
 
-Scripts are fetched once and execute **once per instance** — reboots are
-safe. Re-running `install.sh` converges an existing box without damage.
+The repository is fetched once per bootstrap and user data executes **once per
+instance** — reboots are safe. Re-running `install.sh` converges an existing
+box without damage.
+
+### Provisioning integrity and update boundaries
+
+`cloud-init/user-data.txt` is the local trust root. Its embedded manifest
+covers `scripts/install.sh` and every regular file under `scripts/lib`,
+`scripts/modules`, and `bin`, including the integrity helpers and artifact pin
+data. Documentation and tests are outside the runtime scope. Missing, changed,
+extra, or symlinked runtime files fail closed before candidate code executes.
+The script itself is excluded to avoid a self-referential hash; copy it from a
+trusted checkout because no bootstrap can authenticate its own initial copy.
+
+After changing anything under `scripts/` or `bin/`, maintainers must rerun
+`bin/set-repo OWNER/REPO main` **before committing** to refresh the embedded
+manifest. An older copied script rejects newer executable content until it is
+refreshed. This pins exact content, not a full commit hash or signed provenance.
+Running `scripts/install.sh` directly trusts that local checkout; it does not
+invoke the cloud-init manifest check. Artifact download, staging, and extraction
+use root-only directories; only verified executables are exposed through a
+root-owned traverse-only directory. OpenCode's final home-directory copy runs
+as `developer` from that verified source. Profile-hook reads and appends also
+run as `developer`, never as root following developer-controlled symlinks.
+
+Rustup-init and OpenCode version pins apply to fresh installations; existing
+installations are preserved. The subsequent Rust `stable` channel, the nvm
+installer and Node.js downloads, and day-2 `devbox-update` operations remain
+mutable upstream update paths and are not independently pinned by this change.
 
 ## Quickstart
 
 ```bash
-# 1. Point the bootstrap chain at your public GitHub repo (one-time)
+# 1. Point the bootstrap at your public GitHub repo and embed current hashes
 bin/set-repo OWNER/REPO main
-git add -A && git commit -m "target my repo" && git push
+git add <reviewed-files> && git commit -m "target my repo" && git push
+# After later changes under scripts/ or bin/, rerun bin/set-repo before committing.
 
 # 2. Create a server or container, passing cloud-init/user-data.txt as user data
 #    Hetzner:  docs/hetzner.md   (hcloud … --user-data-from-file cloud-init/user-data.txt)
@@ -215,6 +245,12 @@ Environment variables (set before running `install.sh`, or edit
 | `DEVBOX_USER` | `developer` | work account name |
 | `NODE_MAJOR` | `24` | Node.js major installed via nvm |
 | `NVM_VERSION` | `v0.42.0` | pinned nvm release (minimum `v0.42.0`; older/malformed overrides rejected) |
+| `RUSTUP_VERSION` | `1.29.4` | pinned rustup-init release for fresh installs |
+| `RUSTUP_TARGET` | detected | explicit Rust target override for an unlisted platform; requires independent review |
+| `RUSTUP_INIT_SHA256` | per-target manifest | reviewed rustup-init SHA-256 override; required with an unlisted target/version |
+| `OPENCODE_VERSION` | `2.7.0` | pinned OpenCode release for fresh installs |
+| `OPENCODE_ARCHIVE` | detected | explicit OpenCode Linux release asset override |
+| `OPENCODE_SUMS_SHA256` | release manifest | reviewed SHA-256 of OpenCode's `SHA256SUMS`; required for an unlisted version |
 | `SWAP_SIZE` | `4G` | swapfile size (0 = disable) |
 | `DEVBOX_TIMEZONE` | `Europe/Helsinki` | system timezone, IANA zone name (set by `05-timezone`) |
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
@@ -226,25 +262,33 @@ Environment variables (set before running `install.sh`, or edit
 ## Testing without a server
 
 ```bash
-test/run-in-docker.sh                 # ubuntu:26.04 on your host's arch
+test/run-in-docker.sh                 # full install twice on your host's arch
+test/run-bootstrap.sh                # manifest and bootstrap tamper fixtures
+test/run-integrity.sh                # Rustup/OpenCode artifact tamper fixtures
 test/run-in-docker.sh ubuntu:26.10   # experiments only — not a supported target
 ```
 
-Runs `install.sh` twice inside a container — the second run must be a clean
-no-op (idempotency check), and the written state summary must carry real tool
-versions, not `n/a` placeholders. The test also checks the nvm security floor,
-rejects vulnerable/malformed overrides, verifies installer-environment
-isolation and invocation ordering, and checks upgrades through both setup and
-`devbox-update` plus preservation of newer nvm releases. The simulated old
-installation records any premature `nvm install` call without executing
-vulnerable code.
+The full test runs `install.sh` twice inside a container — the second run must
+be a clean no-op — and checks real tool versions in the state summary. It also
+checks the nvm security floor, malformed overrides, installer-environment
+isolation, upgrades through setup and `devbox-update`, and preservation of
+newer nvm releases.
+
+The bootstrap test uses a local Git remote to prove matching trees execute and
+modified, missing, extra, or symlinked trees are rejected before execution. The
+artifact test uses fixture downloaders to prove bad Rustup binaries and
+OpenCode manifests/archives are rejected before installation or execution. It
+also attempts developer symlink substitution against artifact and profile
+paths, checks wrong-version rejection on consecutive runs, and table-tests
+architecture selection and missing host data. Good fixtures install and second
+runs do not download again.
 
 ## Troubleshooting
 
 - **Setup log**: `ssh root@IP` then `tail -100 /var/log/devbox-setup.log`
 - **cloud-init state**: `cloud-init status --long` / `journalctl -u cloud-init`
-- **No cloud-init / manual box**: bootstrap directly
-  `curl -fsSL https://raw.githubusercontent.com/<OWNER>/<REPO>/main/cloud-init/bootstrap.sh | bash`
+- **No cloud-init / manual box**: as root, run
+  `bash /path/to/devbox-setup/cloud-init/user-data.txt` from a trusted copy
 - **`su developer` has no node/cargo**: use `su - developer` — the dash makes
   it a login shell, which is what loads the PATH hooks (they also live in
   `~developer/.profile`, so even non-interactive login shells — cloud-init,
@@ -264,10 +308,9 @@ vulnerable code.
 ## Repository layout
 
 ```
-cloud-init/   user-data.txt (what you paste), bootstrap.sh (first-boot entry)
-scripts/      install.sh + lib/common.sh (knobs, helpers) + modules/ (numbered, ordered)
-bin/          set-repo (repo targeting); devbox-info, devbox-banner, devbox-update,
-              devbox-backup, devbox-restore (day-2 utilities)
-docs/         hetzner.md, upcloud.md, lxc.md (create/verify/destroy), backup.md (backup runbook)
-test/         run-in-docker.sh — container idempotency test
+cloud-init/   user-data.txt (self-contained bootstrap + embedded manifest)
+scripts/      install.sh + lib/{common,integrity}.sh + provisioning.sha256 + modules/
+bin/          set-repo (retarget/refresh hashes); devbox-* (day-2 utilities)
+docs/         hetzner.md, upcloud.md, lxc.md (create/verify/destroy), backup.md
+test/         run-in-docker.sh, run-bootstrap.sh, run-integrity.sh
 ```

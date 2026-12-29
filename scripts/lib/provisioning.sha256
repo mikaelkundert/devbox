@@ -1,0 +1,32 @@
+# Reviewed upstream artifact hashes for provisioning downloads.
+# Keys: rustup/VERSION/TARGET/rustup-init or opencode/VERSION/SHA256SUMS.
+# Rustup 1.29.4 Linux targets; verified against static.rust-lang.org on 2026-12-29.
+99ff2a7efe3392d6b224afdf6465ddb08502ddd7932e25bab31e3bc5c42133a5  rustup/1.29.4/aarch64-linux-android/rustup-init
+62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125  rustup/1.29.4/aarch64-unknown-linux-gnu/rustup-init
+d1a89ace81f633bc00a712e34a95fb4131609ac7f1f1719657742709b18116c7  rustup/1.29.4/aarch64-unknown-linux-musl/rustup-init
+4f2a012ed985e2b130cbca30cd76b6d0d68a8cdd00b27da927ec153280931d3c  rustup/1.29.4/arm-linux-androideabi/rustup-init
+a0327bde0ef4a3ef52fdeebf2533ddfeb1d3b271728f37dd284b2ead68af7f2b  rustup/1.29.4/arm-unknown-linux-gnueabi/rustup-init
+d3436fa7c8dd9de717f8743e839980dfd6a744b1b53229c3280d9b815de26bf1  rustup/1.29.4/arm-unknown-linux-gnueabihf/rustup-init
+aa2ba3e18ba9a8d0185d954c09ab4e18036a48d163e6616fb5e304625bd03950  rustup/1.29.4/armv7-linux-androideabi/rustup-init
+b36e6cef201ba6415b5297efa92ad8eac704a9ce20a3e976ee233bb03b88018b  rustup/1.29.4/armv7-unknown-linux-gnueabihf/rustup-init
+bd30e87240a9bc30297cbf2d703f2fdebcb0d2d966285100a64182b41104ea19  rustup/1.29.4/i686-linux-android/rustup-init
+09a2d27c8ff885f355a83bf66cd1a40954db00515a6951dc47fae9512a3f9f78  rustup/1.29.4/i686-unknown-linux-gnu/rustup-init
+c404e6ce5ccb95d97088c19cd7c5a68e4f62fb4f7975c3a1562e0f5e00d1ab37  rustup/1.29.4/loongarch64-unknown-linux-gnu/rustup-init
+7e8d671d9b6e105b9a47ef7f60ea9d3782ee2c2d0886bc01cd8d0cf706581a50  rustup/1.29.4/loongarch64-unknown-linux-musl/rustup-init
+d06121ac0e196c4d7c0d3b3e8f1910fe757338ea1531f077c70c98e8b3747ccc  rustup/1.29.4/mips-unknown-linux-gnu/rustup-init
+631ed18bfccfba20405ac6d94b9aaee17fb31415ffbc60007f08bbef324fc427  rustup/1.29.4/mips64-unknown-linux-gnuabi64/rustup-init
+644cec63e594707a6098585038cf47e28546c2abe0dde7149cde71d79a0be674  rustup/1.29.4/mips64el-unknown-linux-gnuabi64/rustup-init
+13be3b14c23ff04b26a9b187602728ff640724ebe25a5a855c9d3481ad2317af  rustup/1.29.4/mipsel-unknown-linux-gnu/rustup-init
+812d34b4bca026deb7414e72b140f56e8eaa2c4e3056ae9980cf72456825b5de  rustup/1.29.4/powerpc-unknown-linux-gnu/rustup-init
+19b186c118e276b37d04509670010978de2ddc62e12ea790b28f333e2fa492a0  rustup/1.29.4/powerpc64-unknown-linux-gnu/rustup-init
+356ec3c031776e9eaf86da26811b3d27faa65377c73d0a73649f809063f095ce  rustup/1.29.4/powerpc64-unknown-linux-musl/rustup-init
+63d4cd9ce9ed3378f2860aa1b2a1a2dad0670af1351666c6b504cd5d60c3bd23  rustup/1.29.4/powerpc64le-unknown-linux-gnu/rustup-init
+311d984cabee8b21d34c16fe25ea377b7642b33b51689cca89afe1da0bf0a5cd  rustup/1.29.4/powerpc64le-unknown-linux-musl/rustup-init
+a9a62c079b69cfe52bbd7cf24f0632235bdf05ea9137f4e50b475c453be85be2  rustup/1.29.4/riscv64gc-unknown-linux-gnu/rustup-init
+08d450900e33b79fbfbca22717f109f6b71425533868592efe953b92bd2face7  rustup/1.29.4/riscv64gc-unknown-linux-musl/rustup-init
+83f31340b5beb1ad56fd256b0137f5342e50ca093fb41f2eddd4c90d46b72f6e  rustup/1.29.4/s390x-unknown-linux-gnu/rustup-init
+f0121f70014e96301bee1622867c25e5de430f75b0bfc41e23bfe877d61b72ad  rustup/1.29.4/x86_64-linux-android/rustup-init
+dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+a397e77f0ad7c5238e11a33ac1b3dfe93afe226fe58eea5193b137046c9e1fce  rustup/1.29.4/x86_64-unknown-linux-musl/rustup-init
+# OpenCode 2.7.0 immutable release; digest also matches GitHub's asset API.
+9041b95e3b0dd6064143e785a2fe2d286ff957748ddf85667cc4bc3c5588e8ef  opencode/2.7.0/SHA256SUMS

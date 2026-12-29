@@ -15,6 +15,8 @@ DEVBOX_TIMEZONE="${DEVBOX_TIMEZONE:-Europe/Helsinki}"  # IANA zone name, set by 
 # Security floor, deliberately not overridable: CVE-2026-150603 affects nvm
 # 0.2.0 through 0.41.0. Older NVM_VERSION overrides are rejected by 30-nodejs.
 NVM_MIN_VERSION="0.42.0"
+RUSTUP_VERSION="${RUSTUP_VERSION:-1.29.4}"       # pinned rustup-init release
+OPENCODE_VERSION="${OPENCODE_VERSION:-2.7.0}"   # pinned OpenCode release
 
 # ── Well-known paths ────────────────────────────────────────────────────────
 DEVBOX_STATE_DIR="/var/lib/devbox-setup"
@@ -123,3 +125,7 @@ write_state() {
     printf "summary='%s'\n" "$value"
   } > "${DEVBOX_STATE_DIR}/state"
 }
+
+# Download verification is shared by the Rustup and OpenCode modules. Source
+# it last so these helpers can use log/die/run_as_developer above.
+. "$(dirname "${BASH_SOURCE[0]}")/integrity.sh"

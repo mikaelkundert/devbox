@@ -1,29 +1,93 @@
 #!/bin/bash
-# set-repo — bake your public GitHub repository into the bootstrap chain.
+# set-repo — target a public GitHub repository and refresh the self-contained
+# bootstrap's embedded provisioning manifest.
 #
 #   bin/set-repo OWNER/REPO [branch]
 #
-# Rewrites cloud-init/user-data.txt (the `#include` URL) and the REPO_URL /
-# REPO_REF values in cloud-init/bootstrap.sh. Re-run any time to retarget.
+# Run after changing files under scripts/ or bin/ and before committing. The
+# operator who creates a devbox only copies cloud-init/user-data.txt; no
+# post-commit generation or signing service is involved.
 set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
 
 REPO="${1:-}"
 BRANCH="${2:-main}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+USER_DATA="$ROOT/cloud-init/user-data.txt"
 
 [ -n "$REPO" ] || { echo "usage: bin/set-repo OWNER/REPO [branch]   e.g. bin/set-repo alice/devbox-setup main"; exit 1; }
 [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "ERROR: '${REPO}' is not OWNER/REPO"; exit 1; }
 [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "ERROR: '${BRANCH}' is not a valid branch/ref name"; exit 1; }
+[ -f "$USER_DATA" ] || { echo "ERROR: missing $USER_DATA"; exit 1; }
+[ "$(grep -c '^__DEVBOX_MANIFEST_BEGIN__$' "$USER_DATA" || true)" -eq 1 ] \
+  && [ "$(grep -c '^__DEVBOX_MANIFEST_END__$' "$USER_DATA" || true)" -eq 1 ] \
+  || { echo "ERROR: $USER_DATA must contain exactly one pair of manifest markers"; exit 1; }
 
-printf '#include\nhttps://raw.githubusercontent.com/%s/%s/cloud-init/bootstrap.sh\n' "$REPO" "$BRANCH" > "$ROOT/cloud-init/user-data.txt"
+# Print hashes for every file that can affect provisioning or installed day-2
+# utilities. user-data.txt is deliberately outside this scope: it carries the
+# manifest and is copied locally, so hashing it here would be self-referential.
+# Tests and documentation cannot affect the provisioned box and are excluded.
+build_manifest() {
+  local root="$1"
+  (
+    cd "$root" || exit 1
+    if find scripts/lib scripts/modules bin ! -type d ! -type f -print -quit | grep -q .; then
+      printf 'ERROR: symlinks and special files are not allowed in verified directories\n' >&2
+      exit 1
+    fi
+    [ -f scripts/install.sh ] && [ ! -L scripts/install.sh ] \
+      || { printf 'ERROR: scripts/install.sh is missing or is a symlink\n' >&2; exit 1; }
+    {
+      printf '%s\0' scripts/install.sh
+      find scripts/lib scripts/modules bin -type f -print0
+    } | LC_ALL=C sort -zu | while IFS= read -r -d '' path; do
+      case "$path" in
+        *[!A-Za-z0-9_./-]*)
+          printf 'ERROR: unsupported path in verified tree: %q\n' "$path" >&2
+          exit 1
+          ;;
+      esac
+      hash="$(sha256sum < "$path")" || exit 1
+      hash="${hash%% *}"
+      printf '%s  %s\n' "$hash" "$path"
+    done
+  )
+}
 
-sed -i \
-  -e "s#^REPO_URL=.*#REPO_URL=\"https://github.com/${REPO}.git\"#" \
-  -e "s#^REPO_REF=.*#REPO_REF=\"${BRANCH}\"#" \
-  "$ROOT/cloud-init/bootstrap.sh"
+MANIFEST="$(build_manifest "$ROOT")"
+[ -n "$MANIFEST" ] || { echo "ERROR: refusing to write an empty manifest"; exit 1; }
+TMP="$(mktemp "${USER_DATA}.tmp.XXXXXX")"
+trap 'rm -f "$TMP"' EXIT
 
-echo "OK — cloud-init/user-data.txt and cloud-init/bootstrap.sh now target:"
-echo "  https://github.com/${REPO}  (ref: ${BRANCH})"
-echo
-echo "Next: git add -A && git commit && git push   (the repo must be public so cloud-init can fetch it)"
-echo "Then paste cloud-init/user-data.txt as user data when creating a server — see docs/."
+# Write once, only after the complete candidate manifest has been built.
+# Persistent markers make subsequent refreshes idempotent.
+IN_MANIFEST=0
+while IFS= read -r line; do
+  case "$line" in
+    __DEVBOX_MANIFEST_BEGIN__)
+      printf '%s\n%s\n' "$line" "$MANIFEST"
+      IN_MANIFEST=1
+      continue
+      ;;
+    __DEVBOX_MANIFEST_END__)
+      IN_MANIFEST=0
+      printf '%s\n' "$line"
+      continue
+      ;;
+  esac
+  [ "$IN_MANIFEST" = "0" ] || continue
+  case "$line" in
+    REPO_URL=*) printf 'REPO_URL="https://github.com/%s.git"\n' "$REPO" ;;
+    REPO_REF=*) printf 'REPO_REF="%s"\n' "$BRANCH" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$USER_DATA" > "$TMP"
+chmod --reference="$USER_DATA" "$TMP"
+chown --reference="$USER_DATA" "$TMP"
+mv "$TMP" "$USER_DATA"
+trap - EXIT
+
+printf 'OK — cloud-init/user-data.txt targets https://github.com/%s (ref: %s)\n' "$REPO" "$BRANCH"
+printf 'Embedded %s provisioning file hashes.\n' "$(printf '%s\n' "$MANIFEST" | wc -l)"
+printf 'Next: review and stage files explicitly, then commit && push (the repo must be public).\n'
+printf 'Then copy cloud-init/user-data.txt as user data when creating a server — see docs/.\n'

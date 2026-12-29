@@ -16,6 +16,8 @@
 # The state file must also carry REAL tool versions: a tool that a scripted
 # (non-interactive) login shell cannot see degrades to "n/a" there — an
 # existence-only state check once let exactly that slip through.
+# Bootstrap/manifest and artifact tamper fixtures live in run-bootstrap.sh and
+# run-integrity.sh respectively; this test exercises real upstream installs.
 set -euo pipefail
 
 IMAGE="${1:-ubuntu:26.04}"
@@ -26,7 +28,7 @@ docker run --rm -i -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -s <
   set -euo pipefail
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y >/dev/null
-  apt-get install -y --no-install-recommends git ca-certificates >/dev/null   # replicate bootstrap prerequisites
+  apt-get install -y --no-install-recommends git ca-certificates >/dev/null   # bootstrap prerequisites; verification is tested separately
   cp -r /src /work
   cd /work
   bash scripts/install.sh
