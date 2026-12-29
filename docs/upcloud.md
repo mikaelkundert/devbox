@@ -58,7 +58,9 @@ cd ~
 opencode auth login   # first run only — hetzner / scaleway / verda / …
 ```
 
-The `developer` user has no sudo; admin work happens as root.
+The `developer` user has no sudo; admin work happens as root. Docker group
+membership nevertheless grants root-equivalent control of the Docker daemon
+inside the VM.
 
 Need a port open to the world for a demo? As root: `ufw allow 8080/tcp` —
 take it back with `ufw delete allow 8080/tcp`. Leave the `OpenSSH` rule

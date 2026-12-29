@@ -82,8 +82,10 @@ opencode auth login                 # first run only — hetzner / scaleway / ve
 ```
 
 The `developer` user has no sudo; admin work happens through
-`lxc exec devbox` as root. `lxc console devbox` is the out-of-band terminal
-— sshd has no keys by default here, `lxc exec` replaces it.
+`lxc exec devbox` as root. Docker group membership still grants
+root-equivalent control of the Docker daemon inside the container; this alone
+does not grant access to the LXD host. `lxc console devbox` is the out-of-band
+terminal — sshd has no keys by default here, `lxc exec` replaces it.
 
 ## 5. Session over — destroy
 
