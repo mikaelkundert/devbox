@@ -1,15 +1,43 @@
 #!/bin/bash
-# devbox-update — bring the whole box up to date (apt, rust, node, opencode).
+# devbox-update — bring the whole box up to date (apt, rust, nvm/node, opencode).
 # Run as root: ssh as root, then `devbox-update`.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 DEVBOX_USER="${DEVBOX_USER:-developer}"
 NODE_MAJOR="${NODE_MAJOR:-24}"
+NVM_VERSION="${NVM_VERSION:-v0.42.0}"
+# Keep the CVE-2026-150603 floor fixed and this utility self-contained:
+# 90-finalize installs bin/devbox-* without scripts/lib/common.sh.
+NVM_MIN_VERSION="0.42.0"
 
 log() { printf '[devbox-update] %s\n' "$*"; }
+die() { printf '[devbox-update] ERROR: %s\n' "$*" >&2; exit 1; }
 
-[ "$(id -u)" -eq 0 ] || { echo "ERROR: run as root (ssh as root)"; exit 1; }
+nvm_version_at_least() {
+  local actual="${1#v}" minimum="${2#v}"
+  [[ "$actual" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  [[ "$minimum" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  dpkg --compare-versions "$actual" ge "$minimum"
+}
+
+installed_nvm_version() {
+  su - "$DEVBOX_USER" -c 'source "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm --version'
+}
+
+# Keep installer overrides from the developer's login profile out of the
+# upstream installer, and enable pipefail inside the child rather than relying
+# on this parent shell's options crossing su.
+install_nvm() {
+  su - "$DEVBOX_USER" -c "env -i HOME=\"\$HOME\" PATH=\"\$PATH\" SHELL=/bin/bash NVM_DIR=\"\$HOME/.nvm\" NVM_INSTALL_VERSION=\"${NVM_VERSION}\" bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh | bash'"
+}
+
+[ "$(id -u)" -eq 0 ] || die "run as root (ssh as root)"
+
+if [[ ! "${NVM_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || ! nvm_version_at_least "${NVM_VERSION}" "${NVM_MIN_VERSION}"; then
+  die "NVM_VERSION must be a full release tag at least v${NVM_MIN_VERSION} (got: ${NVM_VERSION})"
+fi
 
 log "apt: update + upgrade + autoremove…"
 apt-get update -y
@@ -25,6 +53,27 @@ fi
 
 log "node ${NODE_MAJOR} via nvm…"
 if su - "$DEVBOX_USER" -c '[ -s "$HOME/.nvm/nvm.sh" ]'; then
+  if ! CURRENT_NVM_VERSION="$(installed_nvm_version)"; then
+    die "could not determine the installed nvm version for ${DEVBOX_USER}"
+  fi
+  if ! nvm_version_at_least "$CURRENT_NVM_VERSION" "$NVM_VERSION"; then
+    log "upgrading nvm ${CURRENT_NVM_VERSION:-unknown} to ${NVM_VERSION}…"
+    install_nvm
+  else
+    log "nvm ${CURRENT_NVM_VERSION} already installed"
+  fi
+
+  # Verify the upgrade before nvm install: older releases are affected by
+  # CVE-2026-150603's archive-substitution race.
+  if ! CURRENT_NVM_VERSION="$(installed_nvm_version)"; then
+    die "could not verify the installed nvm version for ${DEVBOX_USER}"
+  fi
+  if ! nvm_version_at_least "$CURRENT_NVM_VERSION" "$NVM_MIN_VERSION"; then
+    die "nvm v${NVM_MIN_VERSION} or later is required (found: ${CURRENT_NVM_VERSION:-unknown})"
+  fi
+  if ! nvm_version_at_least "$CURRENT_NVM_VERSION" "$NVM_VERSION"; then
+    die "nvm installation did not converge to ${NVM_VERSION} (found: ${CURRENT_NVM_VERSION:-unknown})"
+  fi
   su - "$DEVBOX_USER" -c "source ~/.nvm/nvm.sh && nvm install ${NODE_MAJOR} && nvm alias default ${NODE_MAJOR}"
 else
   log "nvm not present — skipped"

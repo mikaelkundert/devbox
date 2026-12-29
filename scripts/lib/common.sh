@@ -6,11 +6,15 @@ set -euo pipefail
 # ── Tuning knobs (overridable via environment) ──────────────────────────────
 DEVBOX_USER="${DEVBOX_USER:-developer}"   # the non-root work account
 DEVBOX_TEST_MODE="${DEVBOX_TEST_MODE:-0}" # 1 = container-friendly: skip swap/ufw/docker
-NVM_VERSION="${NVM_VERSION:-v0.41.0}"     # https://github.com/nvm-sh/nvm releases
+NVM_VERSION="${NVM_VERSION:-v0.42.0}"     # https://github.com/nvm-sh/nvm releases
 NODE_MAJOR="${NODE_MAJOR:-24}"            # Node.js major (24 = active LTS as of 2026-12)
 SWAP_SIZE="${SWAP_SIZE:-4G}"              # swapfile size, e.g. 2G / 4G; 0/none = disable
 # (assignment too long for the aligned comment column above)
 DEVBOX_TIMEZONE="${DEVBOX_TIMEZONE:-Europe/Helsinki}"  # IANA zone name, set by 05-timezone
+
+# Security floor, deliberately not overridable: CVE-2026-150603 affects nvm
+# 0.2.0 through 0.41.0. Older NVM_VERSION overrides are rejected by 30-nodejs.
+NVM_MIN_VERSION="0.42.0"
 
 # ── Well-known paths ────────────────────────────────────────────────────────
 DEVBOX_STATE_DIR="/var/lib/devbox-setup"
@@ -18,6 +22,15 @@ DEVBOX_LOG="/var/log/devbox-setup.log"
 
 log() { printf '[devbox-setup] %s\n' "$*"; }
 die() { printf '[devbox-setup] ERROR: %s\n' "$*" >&2; exit 1; }
+
+# nvm_version_at_least ACTUAL MINIMUM — compare full numeric release versions.
+# Invalid versions return false so callers never accidentally accept them.
+nvm_version_at_least() {
+  local actual="${1#v}" minimum="${2#v}"
+  [[ "$actual" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  [[ "$minimum" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  dpkg --compare-versions "$actual" ge "$minimum"
+}
 
 require_root() {
   [ "$(id -u)" -eq 0 ] || die "must run as root (ssh as root, or sudo -i)"

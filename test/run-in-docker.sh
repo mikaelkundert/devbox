@@ -10,6 +10,9 @@
 # via in_container inside this sandbox anyway, but the docker module's
 # dead-daemon check can never pass nested inside the test container.
 # install.sh runs TWICE — the second run must pass cleanly (idempotency).
+# nvm checks cover the security floor, invalid overrides, installer environment
+# isolation, invocation ordering, upgrades through setup and devbox-update,
+# newer-version preservation, and avoiding reinstallation on the second run.
 # The state file must also carry REAL tool versions: a tool that a scripted
 # (non-interactive) login shell cannot see degrades to "n/a" there — an
 # existence-only state check once let exactly that slip through.
@@ -19,7 +22,7 @@ IMAGE="${1:-ubuntu:26.04}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "== devbox-setup container test: ${IMAGE} ($(uname -m) host)"
-docker run --rm -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -c '
+docker run --rm -i -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -s <<'EOF'
   set -euo pipefail
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y >/dev/null
@@ -27,15 +30,111 @@ docker run --rm -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -c '
   cp -r /src /work
   cd /work
   bash scripts/install.sh
+
+  installed_nvm_version() {
+    su - developer -c 'source "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm --version'
+  }
+
+  assert_nvm_supported() {
+    local version
+    version="$(installed_nvm_version)"
+    echo "nvm version: ${version}"
+    if ! dpkg --compare-versions "${version#v}" ge 0.42.0; then
+      echo "FAIL: nvm ${version} is below the 0.42.0 security floor" >&2
+      exit 1
+    fi
+  }
+
+  simulate_nvm_version() {
+    local version="$1"
+    rm -f /tmp/devbox-nvm-install-called
+    # This fixture reports the selected release and records any install call.
+    # Hostile exports verify that the real installer ignores profile overrides;
+    # no vulnerable nvm code is downloaded or executed by the test.
+    cat > /home/developer/.nvm/nvm.sh <<'FAKE_NVM'
+export NVM_INSTALL_VERSION=v0.41.0
+export NODE_VERSION=24
+export NVM_SOURCE=https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/nvm.sh
+export METHOD=script
+for NVM_TEST_NODE in "$HOME"/.nvm/versions/node/v*/bin/node; do
+  if [ -x "$NVM_TEST_NODE" ]; then
+    export PATH="$(dirname "$NVM_TEST_NODE"):$PATH"
+    break
+  fi
+done
+unset NVM_TEST_NODE
+nvm() {
+  case "${1:-}" in
+    --version|-v)
+      printf '%s\n' 'NVM_TEST_VERSION'
+      ;;
+    which)
+      command -v node
+      ;;
+    install)
+      touch /tmp/devbox-nvm-install-called
+      return 99
+      ;;
+    *)
+      return 99
+      ;;
+  esac
+}
+FAKE_NVM
+    sed -i "s/NVM_TEST_VERSION/${version}/" /home/developer/.nvm/nvm.sh
+    chown developer:developer /home/developer/.nvm/nvm.sh
+    test "$(installed_nvm_version)" = "$version"
+  }
+
+  assert_nvm_supported
+  echo "== PASS: fresh install uses supported nvm =="
+
+  for invalid in v0.41.0 not-a-version; do
+    if NVM_VERSION="$invalid" bash scripts/modules/30-nodejs.sh >/dev/null 2>&1; then
+      echo "FAIL: setup accepted NVM_VERSION=${invalid}" >&2
+      exit 1
+    fi
+    if NVM_VERSION="$invalid" devbox-update >/dev/null 2>&1; then
+      echo "FAIL: devbox-update accepted NVM_VERSION=${invalid}" >&2
+      exit 1
+    fi
+  done
+  echo "== PASS: vulnerable and malformed nvm overrides rejected =="
+
+  simulate_nvm_version 0.41.0
+  bash scripts/modules/30-nodejs.sh
+  assert_nvm_supported
+  test ! -e /tmp/devbox-nvm-install-called
+  echo "== PASS: setup upgrades before Node install and ignores profile overrides =="
+
+  simulate_nvm_version 99.0.0
+  bash scripts/modules/30-nodejs.sh
+  test "$(installed_nvm_version)" = "99.0.0"
+  test ! -e /tmp/devbox-nvm-install-called
+  su - developer -c 'git -C "$HOME/.nvm" checkout -f HEAD -- nvm.sh >/dev/null'
+  assert_nvm_supported
+  echo "== PASS: setup preserves nvm newer than the requested release =="
+
+  simulate_nvm_version 0.41.0
+  devbox-update
+  assert_nvm_supported
+  test ! -e /tmp/devbox-nvm-install-called
+  echo "== PASS: devbox-update upgrades before Node install and ignores profile overrides =="
+
   echo
   echo "== second run — must be a clean no-op =="
-  bash scripts/install.sh
+  SECOND_RUN_OUTPUT="$(bash scripts/install.sh 2>&1)"
+  printf '%s\n' "$SECOND_RUN_OUTPUT"
+  if grep -Eq 'installing nvm|upgrading nvm' <<<"$SECOND_RUN_OUTPUT"; then
+    echo "FAIL: second run reinstalled or upgraded nvm" >&2
+    exit 1
+  fi
+  assert_nvm_supported
   test -f /var/lib/devbox-setup/state
   SUMMARY="$(grep "^summary=" /var/lib/devbox-setup/state || true)"
   echo "state summary: ${SUMMARY:-<missing>}"
   # The state file quotes the value: summary='node=v…' — the ? glob
-  # swallows the opening quote, so no nested single quotes are needed
-  # inside this (already single-quoted) bash -c block.
+  # swallows the opening quote in the pattern below.
   case "$SUMMARY" in
     *n/a*)
       echo "FAIL: a tool degraded to n/a in the state summary" >&2
@@ -58,4 +157,4 @@ docker run --rm -e DEVBOX_TEST_MODE=1 -v "${ROOT}:/src:ro" "$IMAGE" bash -c '
   # double run above already proved it converges to a no-op.
   test "$(cat /etc/timezone 2>/dev/null)" = "Europe/Helsinki"
   echo "== PASS: timezone set (Europe/Helsinki) =="
-'
+EOF

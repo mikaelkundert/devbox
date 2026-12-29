@@ -112,7 +112,7 @@ opencode auth login     # first-run auth — hetzner / scaleway / verda / …
 |---|---|---|
 | `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date, configured opencode providers |
 | `devbox-banner` | any | the login banner on demand: host facts, toolchains, docker/ufw, opencode providers + help |
-| `devbox-update` | root | apt upgrade + `rustup update` + nvm node bump + `opencode upgrade` |
+| `devbox-update` | root | apt upgrade + `rustup update` + nvm/node upgrade + `opencode upgrade` |
 | `devbox-backup` | user | wizard → borg backup of `$HOME` to a Storage Box (SSH :23); also `list` / `status` / `prune` |
 | `devbox-restore` | user | fresh-box wizard → archive picker → merge into `$HOME` (or `--dest` staging, `--dry-run` preview) |
 
@@ -196,6 +196,15 @@ ssh root@<EXISTING_BOX>
 bash /path/to/devbox-setup/scripts/install.sh
 ```
 
+The Node.js step converges nvm itself as well as Node.js: installations older
+than `NVM_VERSION` are upgraded, while newer installations are preserved.
+Releases below `v0.42.0` are rejected because of CVE-2026-150603, and the
+resulting nvm version is verified before any Node.js download. The upstream
+installer receives a clean environment with the validated release pinned, so
+profile variables cannot select another source or trigger an early Node.js
+installation. `devbox-update` applies the same floor and upgrade check before
+updating Node.js.
+
 ## Configuration knobs
 
 Environment variables (set before running `install.sh`, or edit
@@ -205,7 +214,7 @@ Environment variables (set before running `install.sh`, or edit
 |---|---|---|
 | `DEVBOX_USER` | `developer` | work account name |
 | `NODE_MAJOR` | `24` | Node.js major installed via nvm |
-| `NVM_VERSION` | `v0.41.0` | pinned nvm release |
+| `NVM_VERSION` | `v0.42.0` | pinned nvm release (minimum `v0.42.0`; older/malformed overrides rejected) |
 | `SWAP_SIZE` | `4G` | swapfile size (0 = disable) |
 | `DEVBOX_TIMEZONE` | `Europe/Helsinki` | system timezone, IANA zone name (set by `05-timezone`) |
 | `DEVBOX_FORCE_OS` | `0` | bypass the Ubuntu-only preflight guard |
@@ -223,7 +232,12 @@ test/run-in-docker.sh ubuntu:26.10   # experiments only — not a supported targ
 
 Runs `install.sh` twice inside a container — the second run must be a clean
 no-op (idempotency check), and the written state summary must carry real tool
-versions, not `n/a` placeholders.
+versions, not `n/a` placeholders. The test also checks the nvm security floor,
+rejects vulnerable/malformed overrides, verifies installer-environment
+isolation and invocation ordering, and checks upgrades through both setup and
+`devbox-update` plus preservation of newer nvm releases. The simulated old
+installation records any premature `nvm install` call without executing
+vulnerable code.
 
 ## Troubleshooting
 
