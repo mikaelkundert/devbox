@@ -40,10 +40,10 @@ log "candidate commit: ${CANDIDATE_COMMIT}"
 
 cat > "$WORK_DIR/expected.raw" <<'DEVBOX_MANIFEST'
 __DEVBOX_MANIFEST_BEGIN__
-9277b04475410703d658ad5dfac21b73225a8fe868e75ae421203d5741c8c9e8  bin/devbox-backup
+8497639d68fe958f83bd8122b3d66a9920b4b7b43f6f85dc4455ebfa6ee827c3  bin/devbox-backup
 b44fcf805b49bf0c03e7e34d4668ea5609d2e1ea5d8f2f1f7e992c2da79e7f28  bin/devbox-banner
 17c9766d2fb8c766f2b9c7085b9dc4f30bc6ed9cb2e92eb731fcaf0f025cd975  bin/devbox-info
-20a0932eb05c13211aa09dad9f6b473108f9290a63a4361dd7ec71d860f9352f  bin/devbox-restore
+e84b113cc34ea702759df26fa48a5d4039a39fee87af74a279cccded0d244da9  bin/devbox-restore
 173c0e924a5f3386070e0e99f6021632070bb78648a5ddeb6df8e623b942fb3c  bin/devbox-update
 30f160717b2b86986fb2a2dcc46d8d0dc4e3baebf8cfd203e613b085f44c24ad  bin/set-repo
 e333e2033e32eab59431e21cec7c39ac7b8bbd17c2a917a84357205a3f570649  scripts/install.sh
@@ -60,7 +60,7 @@ e6ad3019344f41410a1bb3a7ac90d764cfa06854b8f17a52f07493c2370f7a4e  scripts/module
 a74fe412167b4fb82b01b28d73ba5d7d53262b4179ff10d55c86baf1602fbcd0  scripts/modules/30-nodejs.sh
 1b970035662d6d0eaecc350dadd4983c2575106c665fc126407c1ce40211702f  scripts/modules/40-rust.sh
 8f1dbe35fdfa2f528bc7beac8e89e8f124a8048411c3f3ab28243485af96f887  scripts/modules/50-opencode.sh
-88d0ea7bbcbbed9f55a53a64edc49f2128279e1b23296504b6d96c13702a8f78  scripts/modules/55-backup.sh
+7969868f04e53f66addab46a327d5b54a9535c2da2e63bf167ccebe2a16583c3  scripts/modules/55-backup.sh
 11c4c62d5474a68aae53d3ddda8e92efa6119cbcebc1b1215d99b75de70468dc  scripts/modules/90-finalize.sh
 __DEVBOX_MANIFEST_END__
 DEVBOX_MANIFEST

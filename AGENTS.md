@@ -29,6 +29,7 @@ shell, no build system.
 
 ```bash
 test/run-in-docker.sh                   # full container test (default ubuntu:26.04, needs Docker)
+test/run-backup.sh                     # password-only backup/restore fixtures
 test/run-bootstrap.sh                  # bootstrap/manifest tamper fixtures
 test/run-integrity.sh                  # Rustup/OpenCode artifact tamper fixtures
 shellcheck bin/* cloud-init/*.txt scripts/install.sh scripts/lib/*.sh \

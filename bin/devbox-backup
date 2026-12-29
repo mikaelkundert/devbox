@@ -2,11 +2,9 @@
 # devbox-backup — borg-based backups of $HOME to a Hetzner Storage Box.
 #
 # Storage Boxes speak borg over SSH on port 23 (WebDAV cannot host a borg
-# repository: its lack of real locking corrupts repos). The first run starts
-# an interactive wizard asking for endpoint, account and password — the
-# password is used once to install a generated SSH key (Hetzner's
-# `install-ssh-key`) and is then discarded; only the repository passphrase
-# stays on disk (config file, mode 600).
+# repository: its lack of real locking corrupts repos). Every run prompts for
+# the Storage Box password and the borg repository passphrase. Both secrets
+# stay in process memory only; client SSH keys are never generated or used.
 #
 # One repository per profile at <storage-box home>/devbox/<profile>: reinit
 # a box, answer the wizard with the same profile, and backups resume in
@@ -19,7 +17,7 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-umask 077   # everything created below (config, key, manifests, status) is private
+umask 077   # everything created below (config, manifests, status) is private
 
 DEVBOX_USER="${DEVBOX_USER:-developer}"
 
@@ -30,6 +28,23 @@ EXCLUDES_FILE="$CONFIG_DIR/excludes"
 KEY_FILE="$CONFIG_DIR/id_ed25519"
 KNOWN_HOSTS_FILE="$CONFIG_DIR/known_hosts"
 MANIFEST_DIR="$CONFIG_DIR/manifests"
+
+# Do not let a user's SSH configuration, agent, or inherited environment
+# silently turn this into key-based or non-interactive authentication.
+SSH_PASSWORD_OPTIONS=(
+  -F /dev/null
+  -o BatchMode=no
+  -o PubkeyAuthentication=no
+  -o PasswordAuthentication=yes
+  -o KbdInteractiveAuthentication=no
+  -o PreferredAuthentications=password
+  -o NumberOfPasswordPrompts=1
+  -o IdentitiesOnly=yes
+  -o IdentityAgent=none
+  -o UserKnownHostsFile="$KNOWN_HOSTS_FILE"
+  -o GlobalKnownHostsFile=/dev/null
+  -o StrictHostKeyChecking=yes
+)
 
 # Knobs: wizard prefill defaults and runtime policy. The endpoint itself is
 # persisted by the wizard in the config file; env knobs are escape hatches.
@@ -91,31 +106,272 @@ verify_storage_box_host_key() {
 command -v borg >/dev/null 2>&1 \
   || die "borg is not installed (module 55-backup) — as root: bash scripts/install.sh, or apt install borgbackup sshpass"
 command -v ssh >/dev/null 2>&1 || die "ssh client missing"
+command -v sshpass >/dev/null 2>&1 || die "sshpass is not installed (module 55-backup)"
 
-# ── config ──────────────────────────────────────────────────────────────────
+# Environment variables are deliberately not an authentication bypass. The
+# wizard may set these after prompting, but an invoking shell cannot.
+unset DEVBOX_BACKUP_AUTH DEVBOX_BACKUP_KEY DEVBOX_BACKUP_PASSWORD
+unset BORG_PASSPHRASE BORG_NEW_PASSPHRASE BORG_PASSCOMMAND BORG_PASSPHRASE_FD
+unset BORG_RSH SSHPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE
+SECRETS_READY=0
+CONFIG_LEGACY=0
+LEGACY_KEY_OWNED=0
+# Unset first: assignment alone preserves an inherited export attribute.
+unset RUNTIME_BOX_PASSWORD RUNTIME_BORG_PASSPHRASE RUNTIME_BORG_RSH
+RUNTIME_BOX_PASSWORD=''
+RUNTIME_BORG_PASSPHRASE=''
+RUNTIME_BORG_RSH=''
 
-# load_config — source the wizard-written config (bash %q quoting keeps any
-# passphrase safe to source) and export the borg environment from it.
-load_config() {
-  # shellcheck disable=SC1090
-  . "$CONFIG_FILE"
-  if [ -z "${DEVBOX_BACKUP_REPOSITORY:-}" ]; then
-    die "config lacks DEVBOX_BACKUP_REPOSITORY — re-run: devbox-backup wizard"
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
+clear_secrets() {
+  SECRETS_READY=0
+  unset RUNTIME_BOX_PASSWORD RUNTIME_BORG_PASSPHRASE RUNTIME_BORG_RSH
+  RUNTIME_BOX_PASSWORD=''
+  RUNTIME_BORG_PASSPHRASE=''
+  RUNTIME_BORG_RSH=''
+  unset BORG_PASSPHRASE BORG_NEW_PASSPHRASE BORG_PASSCOMMAND BORG_PASSPHRASE_FD
+  unset BORG_RSH SSHPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE
+}
+trap clear_secrets EXIT
+
+clear_legacy_auth() {
+  unset DEVBOX_BACKUP_AUTH DEVBOX_BACKUP_KEY DEVBOX_BACKUP_PASSWORD
+  unset BORG_PASSPHRASE BORG_NEW_PASSPHRASE BORG_PASSCOMMAND BORG_PASSPHRASE_FD
+  unset BORG_RSH SSHPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE
+}
+
+# ── config and runtime secrets ──────────────────────────────────────────────
+
+validate_config() {
+  [ -n "${DEVBOX_BACKUP_HOST:-}" ] || die 'config lacks DEVBOX_BACKUP_HOST — correct the config or move it aside, then rerun the wizard'
+  [ -n "${DEVBOX_BACKUP_USER:-}" ] || die 'config lacks DEVBOX_BACKUP_USER — correct the config or move it aside, then rerun the wizard'
+  [ -n "${DEVBOX_BACKUP_PROFILE:-}" ] || die 'config lacks DEVBOX_BACKUP_PROFILE — correct the config or move it aside, then rerun the wizard'
+  [ -n "${DEVBOX_BACKUP_REPOSITORY:-}" ] || die 'config lacks DEVBOX_BACKUP_REPOSITORY — correct the config or move it aside, then rerun the wizard'
+  [ -n "${DEVBOX_BACKUP_REMOTE_PATH:-}" ] || die 'config lacks DEVBOX_BACKUP_REMOTE_PATH — correct the config or move it aside, then rerun the wizard'
+
+  local key value
+  for key in DEVBOX_BACKUP_HOST DEVBOX_BACKUP_USER DEVBOX_BACKUP_PORT \
+             DEVBOX_BACKUP_REPO_DIR DEVBOX_BACKUP_PROFILE \
+             DEVBOX_BACKUP_REPOSITORY DEVBOX_BACKUP_REMOTE_PATH; do
+    value="${!key}"
+    if [[ ! "$value" =~ ^[A-Za-z0-9_@:./+%-]+$ ]]; then
+      die "unsafe $key in config — correct the config or move it aside, then rerun the wizard with simple endpoint values"
+    fi
+  done
+  [[ "$DEVBOX_BACKUP_PORT" =~ ^[0-9]+$ ]] || die 'SSH port must be numeric'
+  [[ "$DEVBOX_BACKUP_PROFILE" =~ ^[A-Za-z0-9._-]+$ ]] || die 'unsafe profile name'
+  case "$DEVBOX_BACKUP_HOST" in -*|*..*) die 'unsafe Storage Box host' ;; esac
+  case "$DEVBOX_BACKUP_USER" in -*) die 'unsafe Storage Box username' ;; esac
+  case "$DEVBOX_BACKUP_REMOTE_PATH" in -*) die 'unsafe remote borg path' ;; esac
+  [[ "$DEVBOX_BACKUP_REPOSITORY" == ssh://* ]] || die 'repository must use ssh://'
+}
+
+# Write only non-secret endpoint settings. In particular, never persist the
+# Storage Box password, repository passphrase, or a client-key path/RSH command.
+write_config() {
+  local reason="$1" tmp
+  validate_config
+  tmp="$(mktemp "${CONFIG_DIR}/config.XXXXXX")"
+  {
+    printf '# devbox-backup configuration — %s\n' "$reason"
+    printf '# Secrets are prompted on every run and are never stored in this file.\n'
+    printf 'DEVBOX_BACKUP_HOST=%q\n' "$DEVBOX_BACKUP_HOST"
+    printf 'DEVBOX_BACKUP_USER=%q\n' "$DEVBOX_BACKUP_USER"
+    printf 'DEVBOX_BACKUP_PORT=%q\n' "$DEVBOX_BACKUP_PORT"
+    printf 'DEVBOX_BACKUP_REPO_DIR=%q\n' "$DEVBOX_BACKUP_REPO_DIR"
+    printf 'DEVBOX_BACKUP_PROFILE=%q\n' "$DEVBOX_BACKUP_PROFILE"
+    printf 'DEVBOX_BACKUP_REPOSITORY=%q\n' "$DEVBOX_BACKUP_REPOSITORY"
+    printf 'DEVBOX_BACKUP_REMOTE_PATH=%q\n' "$DEVBOX_BACKUP_REMOTE_PATH"
+  } > "$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$CONFIG_FILE"
+}
+
+# Parse config as data, never as shell code. Unknown simple assignments are
+# legacy data and cause a sanitized rewrite; active statements are rejected.
+parse_config() {
+  local default_port="${DEVBOX_BACKUP_PORT:-23}"
+  local default_rpath="${DEVBOX_BACKUP_REMOTE_PATH:-borg-1.4}"
+  local default_repodir="${DEVBOX_BACKUP_REPO_DIR:-devbox}"
+  local default_profile="${DEVBOX_BACKUP_PROFILE:-$(hostname -s 2>/dev/null || uname -n)}"
+  local line key value lineno=0
+  CONFIG_LEGACY=0
+  LEGACY_KEY_OWNED=0
+  SECRETS_READY=0
+  DEVBOX_BACKUP_HOST=''
+  DEVBOX_BACKUP_USER=''
+  DEVBOX_BACKUP_PORT="$default_port"
+  DEVBOX_BACKUP_REPO_DIR="$default_repodir"
+  DEVBOX_BACKUP_PROFILE="$default_profile"
+  DEVBOX_BACKUP_REPOSITORY=''
+  DEVBOX_BACKUP_REMOTE_PATH="$default_rpath"
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    if [[ "$line" =~ ^[[:space:]]*(#|$) ]]; then
+      continue
+    fi
+    case "$line" in
+      export\ *)
+        CONFIG_LEGACY=1
+        line="${line#export }"
+        ;;
+    esac
+    case "$line" in
+      DEVBOX_BACKUP_HOST=*) key='DEVBOX_BACKUP_HOST'; value="${line#*=}" ;;
+      DEVBOX_BACKUP_USER=*) key='DEVBOX_BACKUP_USER'; value="${line#*=}" ;;
+      DEVBOX_BACKUP_PORT=*) key='DEVBOX_BACKUP_PORT'; value="${line#*=}" ;;
+      DEVBOX_BACKUP_REPO_DIR=*) key='DEVBOX_BACKUP_REPO_DIR'; value="${line#*=}" ;;
+      DEVBOX_BACKUP_PROFILE=*) key='DEVBOX_BACKUP_PROFILE'; value="${line#*=}" ;;
+      DEVBOX_BACKUP_REPOSITORY=*) key='DEVBOX_BACKUP_REPOSITORY'; value="${line#*=}" ;;
+      DEVBOX_BACKUP_REMOTE_PATH=*) key='DEVBOX_BACKUP_REMOTE_PATH'; value="${line#*=}" ;;
+      DEVBOX_BACKUP_KEY=*)
+        CONFIG_LEGACY=1
+        value="${line#*=}"
+        [ "$value" = "$KEY_FILE" ] && LEGACY_KEY_OWNED=1
+        continue
+        ;;
+      *=*)
+        if [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+          CONFIG_LEGACY=1
+          continue
+        fi
+        die "unsupported config statement on line $lineno — correct the config or move it aside, then rerun the wizard"
+        ;;
+      *) die "unsupported config statement on line $lineno — correct the config or move it aside, then rerun the wizard" ;;
+    esac
+    if [[ ! "$value" =~ ^[A-Za-z0-9_@:./+%-]+$ ]]; then
+      die "unsafe $key on config line $lineno — correct the config or move it aside, then rerun the wizard"
+    fi
+    case "$key" in
+      DEVBOX_BACKUP_HOST) DEVBOX_BACKUP_HOST="$value" ;;
+      DEVBOX_BACKUP_USER) DEVBOX_BACKUP_USER="$value" ;;
+      DEVBOX_BACKUP_PORT) DEVBOX_BACKUP_PORT="$value" ;;
+      DEVBOX_BACKUP_REPO_DIR) DEVBOX_BACKUP_REPO_DIR="$value" ;;
+      DEVBOX_BACKUP_PROFILE) DEVBOX_BACKUP_PROFILE="$value" ;;
+      DEVBOX_BACKUP_REPOSITORY) DEVBOX_BACKUP_REPOSITORY="$value" ;;
+      DEVBOX_BACKUP_REMOTE_PATH) DEVBOX_BACKUP_REMOTE_PATH="$value" ;;
+    esac
+  done < "$CONFIG_FILE"
+}
+
+cleanup_legacy_temp_files() {
+  local file
+  for file in "$CONFIG_DIR"/config.?????? "$CONFIG_DIR"/hostkey-scan.?????? \
+              "$CONFIG_DIR"/known_hosts.??????; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    [ -f "$file" ] || [ -L "$file" ] || continue
+    log "removing legacy temporary file: ${file##*/}"
+    rm -f -- "$file"
+  done
+}
+
+cleanup_legacy_key() {
+  [ -e "$KEY_FILE" ] || [ -e "$KEY_FILE.pub" ] || return 0
+
+  local comment='' fingerprint='' owned=0
+  if [ -f "$KEY_FILE.pub" ] && [ ! -L "$KEY_FILE.pub" ]; then
+    comment="$(awk '{print $3}' "$KEY_FILE.pub" 2>/dev/null || true)"
+    fingerprint="$(ssh-keygen -lf "$KEY_FILE.pub" -E sha256 2>/dev/null | awk '{print $2}' || true)"
   fi
-  if [ ! -s "$KNOWN_HOSTS_FILE" ]; then
-    verify_storage_box_host_key "${DEVBOX_BACKUP_HOST:?}" "${DEVBOX_BACKUP_PORT:?}"
-  fi
-  export BORG_REPO="$DEVBOX_BACKUP_REPOSITORY"
-  export BORG_REMOTE_PATH="${DEVBOX_BACKUP_REMOTE_PATH:?}"
-  export BORG_PASSPHRASE="${BORG_PASSPHRASE:-}"
-  if [ "${DEVBOX_BACKUP_AUTH:-key}" = password ]; then
-    export BORG_RSH="sshpass -e ssh -o PubkeyAuthentication=no -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
+  case "$comment" in
+    devbox-backup-*|devbox-restore-*) owned=1 ;;
+  esac
+  [ "$LEGACY_KEY_OWNED" -eq 1 ] && owned=1
+
+  if [ "$owned" -eq 1 ]; then
+    log "removing legacy client key pair (fingerprint: ${fingerprint:-unknown})"
+    rm -f -- "$KEY_FILE" "$KEY_FILE.pub"
+    log 'IMPORTANT: local deletion does NOT revoke the public key on the Storage Box'
+    log 'remove its devbox-backup/devbox-restore entry from .ssh/authorized_keys via Hetzner file access'
   else
-    export BORG_RSH="ssh -i ${DEVBOX_BACKUP_KEY:-$KEY_FILE} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
+    log "unrecognized legacy key files at ${KEY_FILE}{,.pub}; leaving them in place but never using them"
   fi
-  if [ -n "${DEVBOX_BACKUP_PASSWORD:-}" ]; then
-    export SSHPASS="$DEVBOX_BACKUP_PASSWORD"
+}
+
+migrate_legacy_config() {
+  clear_legacy_auth
+  if [ "$CONFIG_LEGACY" -eq 1 ]; then
+    write_config 'migrated to prompted password authentication'
+    log 'legacy authentication settings removed from the local config'
+    log 'IMPORTANT: revoke any old devbox public key in the Storage Box .ssh/authorized_keys; local migration cannot do that'
   fi
+  cleanup_legacy_temp_files
+  cleanup_legacy_key
+}
+
+prompt_for_secrets() {
+  [ "$SECRETS_READY" -eq 0 ] || return 0
+  if [ ! -t 0 ]; then
+    die 'an interactive terminal is required — both the Storage Box password and borg passphrase are prompted on every run'
+  fi
+
+  local boxpass passphrase
+  if ! read -r -s -p 'Storage Box password (input hidden): ' boxpass; then
+    printf '\n'
+    die 'Storage Box password prompt cancelled'
+  fi
+  printf '\n'
+  [ -n "$boxpass" ] || die 'empty Storage Box password — aborting'
+  if ! read -r -s -p 'borg repository passphrase (input hidden): ' passphrase; then
+    printf '\n'
+    die 'borg repository passphrase prompt cancelled'
+  fi
+  printf '\n'
+  [ -n "$passphrase" ] || die 'empty borg repository passphrase — aborting'
+
+  RUNTIME_BOX_PASSWORD="$boxpass"
+  RUNTIME_BORG_PASSPHRASE="$passphrase"
+  printf -v RUNTIME_BORG_RSH 'sshpass -e ssh -F /dev/null -o BatchMode=no -o PubkeyAuthentication=no -o PasswordAuthentication=yes -o KbdInteractiveAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=%q -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes' "$KNOWN_HOSTS_FILE"
+  SECRETS_READY=1
+  unset boxpass passphrase
+}
+
+# Keep secrets out of the environment of unrelated children (npm, cargo,
+# status helpers). Only these wrappers export them to Borg or SSH.
+run_borg() {
+  [ "$SECRETS_READY" -eq 1 ] || die 'runtime secrets have not been prompted'
+  (
+    unset BORG_PASSPHRASE BORG_NEW_PASSPHRASE BORG_PASSCOMMAND BORG_PASSPHRASE_FD
+    unset BORG_RSH SSHPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE
+    export SSHPASS="$RUNTIME_BOX_PASSWORD"
+    export BORG_PASSPHRASE="$RUNTIME_BORG_PASSPHRASE"
+    export BORG_RSH="$RUNTIME_BORG_RSH"
+    export SSH_ASKPASS_REQUIRE=never
+    exec borg "$@"
+  )
+}
+
+run_ssh_password() {
+  [ "$SECRETS_READY" -eq 1 ] || die 'runtime secrets have not been prompted'
+  (
+    unset BORG_PASSPHRASE BORG_NEW_PASSPHRASE BORG_PASSCOMMAND BORG_PASSPHRASE_FD
+    unset BORG_RSH SSHPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE
+    export SSHPASS="$RUNTIME_BOX_PASSWORD"
+    export SSH_ASKPASS_REQUIRE=never
+    exec sshpass -e ssh "$@"
+  )
+}
+
+# Parse non-secret settings, migrate legacy files, then prompt for runtime
+# secrets. A wizard has already collected them, so do not ask twice.
+load_config() {
+  # Reject before parsing or migration: a cron job must not destroy legacy
+  # credentials and then discover that it cannot prompt for replacements.
+  if [ ! -t 0 ]; then
+    die 'an interactive terminal is required — both the Storage Box password and borg passphrase are prompted on every run'
+  fi
+  [ "$SECRETS_READY" -eq 0 ] || return 0
+  parse_config
+  validate_config
+  clear_legacy_auth
+  if [ ! -s "$KNOWN_HOSTS_FILE" ]; then
+    verify_storage_box_host_key "$DEVBOX_BACKUP_HOST" "$DEVBOX_BACKUP_PORT"
+  fi
+  migrate_legacy_config
+  export BORG_REPO="$DEVBOX_BACKUP_REPOSITORY"
+  export BORG_REMOTE_PATH="$DEVBOX_BACKUP_REMOTE_PATH"
+  prompt_for_secrets
   chmod 600 "$CONFIG_FILE"   # converge, in case anything loosened it
 }
 
@@ -156,9 +412,9 @@ write_status_partial() {
 }
 
 # Default exclude patterns (only ever written when the file is missing —
-# user edits win). Everything listed is REBUILDABLE: provisioning re-creates
-# it, and restoring it would resurrect stale, version-pinned toolchains over
-# fresh ones. Precious data (sessions, configs, credentials) is NOT here.
+# user edits win). Toolchain/artifact patterns are REBUILDABLE; the final
+# security patterns keep legacy credentials and interrupted auth temp files
+# out of archives. Other precious data (sessions, configs, credentials) remains.
 # NOTE: comments must occupy whole lines — anything after a pattern is part
 # of the pattern itself.
 write_default_excludes() {
@@ -183,14 +439,21 @@ write_default_excludes() {
 **/target
 **/.venv
 **/__pycache__
+#
+# Legacy client keys and interrupted credential/host-key temporary files:
+./.config/devbox-backup/id_ed25519*
+./.config/devbox-backup/config.*
+./.config/devbox-backup/hostkey-scan.*
+./.config/devbox-backup/known_hosts.*
 EOF
 }
 
 # ── wizard ──────────────────────────────────────────────────────────────────
 
-# asks everything, verifies the endpoint, bootstraps an SSH key, attaches to
-# (or creates) the repository, then writes the config. Never called outside a
-# terminal; aborts on any doubt without leaving a half-written config.
+# Ask for the endpoint, verify its server host key, prompt for both secrets,
+# attach to (or create) the repository, then write only non-secret settings.
+# Never called outside a terminal; aborts on any doubt without a half-written
+# config. No client key is generated or installed.
 wizard() {
   if [ ! -t 0 ]; then
     die "the wizard needs an interactive terminal — ssh in as root, then: su - ${DEVBOX_USER} -c 'devbox-backup'"
@@ -206,10 +469,14 @@ wizard() {
       y|Y|yes|YES) ;;
       *) die "aborted — keeping the existing configuration" ;;
     esac
-    # prefill prompts with the previous values, where sensible
-    # shellcheck disable=SC1090
-    . "$CONFIG_FILE" 2>/dev/null || true
+    # Prefill prompts with previous non-secret values without executing the
+    # file or inheriting credentials/a key-based RSH from a legacy config.
+    parse_config
+    clear_legacy_auth
+    SECRETS_READY=0
   fi
+  cleanup_legacy_temp_files
+  cleanup_legacy_key
 
   d_host="${DEVBOX_BACKUP_HOST:-}"
   d_user="${DEVBOX_BACKUP_USER:-}"
@@ -242,6 +509,9 @@ wizard() {
   fi
   read -r -p "SSH port [${d_port}]: " portno
   portno="${portno:-$d_port}"
+  case "$host" in -*|*..*|*[!A-Za-z0-9_@:./+%-]*) die 'unsafe Storage Box host' ;; esac
+  case "$boxuser" in -*|*[!A-Za-z0-9_@:./+%-]*) die 'unsafe Storage Box username' ;; esac
+  case "$portno" in ''|*[!0-9]*) die 'SSH port must be numeric' ;; esac
 
   verify_storage_box_host_key "$host" "$portno"
 
@@ -256,42 +526,20 @@ wizard() {
   esac
   repodir="$d_repodir"
   rpath="$d_rpath"
+  case "$repodir" in *[!A-Za-z0-9_@:./+%-]*) die 'unsafe repository directory' ;; esac
+  case "$rpath" in -*|*[!A-Za-z0-9_@:./+%-]*) die 'unsafe remote borg path' ;; esac
   REPOSITORY="ssh://${boxuser}@${host}:${portno}/./${repodir}/${profile}"
 
-  printf '\n── Credentials ──\n'
-  read -r -s -p "storage-box password (input hidden): " boxpass
-  printf '\n'
-  if [ -z "$boxpass" ]; then
-    die "empty password — aborting (nothing was written)"
-  fi
-  printf 'repository passphrase: encrypts the borg repository; it does NOT live\n'
-  printf 'at Hetzner and CANNOT be recovered. It is stored locally (mode 600) and\n'
-  printf 'travels inside the encrypted backups.\n'
-  passphrase=''
-  while true; do
-    read -r -s -p 'borg repository passphrase (input hidden): ' pass1
-    printf '\n'
-    read -r -s -p 'passphrase (again, to confirm): ' pass2
-    printf '\n'
-    if [ -z "$pass1" ]; then
-      log 'passphrase may not be empty — try again'
-      continue
-    fi
-    if [ "$pass1" = "$pass2" ]; then
-      passphrase="$pass1"
-      break
-    fi
-    log 'passphrases differ — try again'
-  done
+  printf '\n── Credentials (used only for this run) ──\n'
+  printf 'The borg passphrase encrypts the repository and cannot be recovered.\n'
+  printf 'Neither it nor the Storage Box password will be written to disk.\n'
+  prompt_for_secrets
 
-  # Connection check with translated failure hints. Password auth is forced
-  # here so a stray pre-existing key cannot mask a bad password.
+  # Connection check with translated failure hints. The same forced
+  # password-only options are used for every subsequent borg connection.
   printf '\n── Connection check ──\n'
-  SSHCOMMON=(-p "$portno" -o UserKnownHostsFile="$KNOWN_HOSTS_FILE"
-             -o StrictHostKeyChecking=yes -o ConnectTimeout=15
-             -o NumberOfPasswordPrompts=1 -o PubkeyAuthentication=no
-             -o PreferredAuthentications=password)
-  if probe_out="$(SSHPASS="$boxpass" sshpass -e ssh "${SSHCOMMON[@]}" \
+  SSHCOMMON=(-p "$portno" "${SSH_PASSWORD_OPTIONS[@]}" -o ConnectTimeout=15)
+  if probe_out="$(run_ssh_password "${SSHCOMMON[@]}" \
                    "${boxuser}@${host}" "$rpath" --version </dev/null 2>&1)"; then
     log "auth OK — remote: ${probe_out}"
   else
@@ -308,101 +556,25 @@ wizard() {
     esac
   fi
 
-  printf '\n── SSH key bootstrap ──\n'
-  if [ ! -f "$KEY_FILE" ]; then
-    log "generating a dedicated SSH key: ${KEY_FILE}"
-    ssh-keygen -q -t ed25519 -N '' -C "devbox-backup-${profile}" -f "$KEY_FILE" >/dev/null
-  fi
-  # Hetzner's own one-shot uploader: adds the key for both SSH port formats
-  # and merges instead of overwriting existing authorized_keys.
-  export SSHPASS="$boxpass"
-  if ki_out="$(sshpass -e ssh "${SSHCOMMON[@]}" "${boxuser}@${host}" \
-                 install-ssh-key < "${KEY_FILE}.pub" 2>&1)"; then
-    printf '%s\n' "$ki_out" | sed 's/^/  /'
-  else
-    log "install-ssh-key did not work — falling back to ssh-copy-id"
-    log "(it REPLACES the storage box's authorized_keys — fine on a dedicated sub-account)"
-    if ! sshpass -e ssh-copy-id -i "${KEY_FILE}.pub" -s -p "$portno" \
-          -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes \
-          "${boxuser}@${host}" </dev/null; then
-      die "could not install the SSH key — verify SSH support is enabled for this Storage Box"
-    fi
-  fi
-
-  # Keys can take a minute to activate on the box — a short retry loop beats
-  # a confusing failure on first contact.
-  key_ok=0
-  for attempt in 1 2 3; do
-    log "verifying key-based login (attempt ${attempt}/3)…"
-    if [ "$attempt" -gt 1 ]; then sleep 5; fi
-    if ssh -p "$portno" -i "$KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
-         -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes \
-         "${boxuser}@${host}" \
-         "$rpath" --version </dev/null >/dev/null 2>&1; then
-      key_ok=1
-      break
-    fi
-  done
-  auth_mode='key'
-  if [ "$key_ok" -ne 1 ]; then
-    log "key login is still not working"
-    read -r -p "fall back to PERMANENT password storage (mode 600) instead of SSH keys? [y/N] " pwstore
-    case "$pwstore" in
-      y|Y|yes|YES) auth_mode='password' ;;
-      *) die "key login failed — nothing written; re-run the wizard once the key works" ;;
-    esac
-  fi
-
-  # borg needs the RSH before attach/init below — the config file is only
-  # written afterwards, so export the path/keys here, not just in the config.
-  if [ "$auth_mode" = 'key' ]; then
-    borg_rsh="ssh -i ${KEY_FILE} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
-  else
-    borg_rsh="sshpass -e ssh -o PubkeyAuthentication=no -o UserKnownHostsFile=${KNOWN_HOSTS_FILE} -o StrictHostKeyChecking=yes"
-  fi
-  export BORG_RSH="$borg_rsh"
-
   printf '\n── Repository ──\n'
-  export BORG_PASSPHRASE="$passphrase"
-  export BORG_REMOTE_PATH="$rpath"
+  DEVBOX_BACKUP_HOST="$host"
+  DEVBOX_BACKUP_USER="$boxuser"
+  DEVBOX_BACKUP_PORT="$portno"
+  DEVBOX_BACKUP_REPO_DIR="$repodir"
+  DEVBOX_BACKUP_PROFILE="$profile"
+  DEVBOX_BACKUP_REPOSITORY="$REPOSITORY"
+  DEVBOX_BACKUP_REMOTE_PATH="$rpath"
+  export BORG_REPO="$DEVBOX_BACKUP_REPOSITORY"
+  export BORG_REMOTE_PATH="$DEVBOX_BACKUP_REMOTE_PATH"
   attach_or_init "$REPOSITORY"
-
-  tmp="$(mktemp "${CONFIG_DIR}/config.XXXXXX")"
-  {
-    printf '# devbox-backup configuration — written by the wizard, %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    printf '# SENSITIVE (mode 600): contains the repository passphrase'
-    if [ "$auth_mode" = 'password' ]; then printf ' and the storage-box password'; fi
-    printf '.\n'
-    printf 'DEVBOX_BACKUP_HOST=%q\n' "$host"
-    printf 'DEVBOX_BACKUP_USER=%q\n' "$boxuser"
-    printf 'DEVBOX_BACKUP_PORT=%q\n' "$portno"
-    printf 'DEVBOX_BACKUP_REPO_DIR=%q\n' "$repodir"
-    printf 'DEVBOX_BACKUP_PROFILE=%q\n' "$profile"
-    printf 'DEVBOX_BACKUP_REPOSITORY=%q\n' "$REPOSITORY"
-    printf 'DEVBOX_BACKUP_REMOTE_PATH=%q\n' "$rpath"
-    printf 'DEVBOX_BACKUP_AUTH=%q\n' "$auth_mode"
-    printf 'DEVBOX_BACKUP_KEY=%q\n' "$KEY_FILE"
-    if [ "$auth_mode" = 'password' ]; then
-      printf 'DEVBOX_BACKUP_PASSWORD=%q\n' "$boxpass"
-    fi
-    printf 'BORG_RSH=%q\n' "$borg_rsh"
-    printf 'BORG_PASSPHRASE=%q\n' "$passphrase"
-  } > "$tmp"
-  mv "$tmp" "$CONFIG_FILE"
-  chmod 600 "$CONFIG_FILE"
-
-  # The password served its one purpose; discard it everywhere. It only
-  # persists on disk in the explicit persistent-password mode above.
-  unset boxpass pass1 pass2 passphrase_again SSHPASS
+  write_config 'written by the devbox-backup wizard'
 
   write_default_excludes
-  # the status file needs the profile before load_config ran anywhere
-  DEVBOX_BACKUP_PROFILE="$profile"
   write_status_partial
 
   log "wizard complete — config: ${CONFIG_FILE}"
   log "repository:   ${REPOSITORY}"
-  log "profile:      ${profile} (auth: ${auth_mode})"
+  log "profile:      ${profile} (auth: password, prompted every run)"
 }
 
 # attach_or_init <repository> — "does not exist" → interactive init;
@@ -411,7 +583,7 @@ attach_or_init() {
   local tries=0 rc out
   while true; do
     rc=0
-    out="$(borg info "$1" 2>&1)" || rc=$?
+    out="$(run_borg info "$1" 2>&1)" || rc=$?
     if [ "$rc" -eq 0 ]; then
       log "existing repository found — attaching (backups resume, never re-init):"
       printf '%s\n' "$out" | sed 's/^/  /'
@@ -426,7 +598,20 @@ attach_or_init() {
             exit 1 ;;
         esac
         log "initialising repository (encryption=repokey-blake2)"
-        borg init --encryption=repokey-blake2 --make-parent-dirs "$1"
+        local confirm
+        if ! read -r -s -p 'confirm borg repository passphrase (input hidden): ' confirm; then
+          printf '\n'
+          die 'passphrase confirmation cancelled — repository not created'
+        fi
+        printf '\n'
+        if [ -z "$confirm" ] || [ "$confirm" != "$RUNTIME_BORG_PASSPHRASE" ]; then
+          unset confirm
+          die 'passphrases differ — repository not created'
+        fi
+        unset confirm
+        # Borg gives these variables precedence over the prompted passphrase.
+        unset BORG_NEW_PASSPHRASE BORG_PASSCOMMAND BORG_PASSPHRASE_FD
+        run_borg init --encryption=repokey-blake2 --make-parent-dirs "$1"
         return 0
         ;;
       *"incorrect"*|*"passphrase"*)
@@ -438,8 +623,8 @@ attach_or_init() {
         read -r -s -p '  borg repository passphrase (input hidden): ' passphrase_again
         printf '\n'
         if [ -n "$passphrase_again" ]; then
-          export BORG_PASSPHRASE="$passphrase_again"
-          passphrase="$passphrase_again"   # the config write below must record the corrected one
+          RUNTIME_BORG_PASSPHRASE="$passphrase_again"
+          unset passphrase_again
         fi
         ;;
       *)
@@ -482,11 +667,17 @@ do_backup() {
   fi
   capture_manifests
   ARCHIVE="${DEVBOX_BACKUP_PROFILE}-$(date -u '+%Y%m%dT%H%M%SZ')"
-  local -a opts=(--stats --compress zstd --exclude-from "$EXCLUDES_FILE")
+  local -a opts=(
+    --stats --compress zstd --exclude-from "$EXCLUDES_FILE"
+    --exclude 'sh:.config/devbox-backup/id_ed25519*'
+    --exclude 'sh:.config/devbox-backup/config.*'
+    --exclude 'sh:.config/devbox-backup/hostkey-scan.*'
+    --exclude 'sh:.config/devbox-backup/known_hosts.*'
+  )
   if [ -t 1 ]; then opts+=(--progress); fi
   log "creating ${ARCHIVE} in ${DEVBOX_BACKUP_REPOSITORY}"
   cd "$HOME"
-  borg create "${opts[@]}" "::${ARCHIVE}" .
+  run_borg create "${opts[@]}" "::${ARCHIVE}" .
   write_status_partial "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$ARCHIVE"
   log "done — next: devbox-backup list | prune | devbox-restore   (runbook: docs/backup.md)"
 }
@@ -494,18 +685,18 @@ do_backup() {
 do_list() {
   ensure_config
   log "archives in ${DEVBOX_BACKUP_REPOSITORY} (last ${DEVBOX_BACKUP_LIST_LAST}):"
-  borg list --last "$DEVBOX_BACKUP_LIST_LAST" --format '{archive} | {time}{NL}'
+  run_borg list --last "$DEVBOX_BACKUP_LIST_LAST" --format '{archive} | {time}{NL}'
 }
 
 do_status() {
   ensure_config
   log "repository: ${DEVBOX_BACKUP_REPOSITORY}"
-  log "profile:    ${DEVBOX_BACKUP_PROFILE}   auth: ${DEVBOX_BACKUP_AUTH:-?}"
+  log "profile:    ${DEVBOX_BACKUP_PROFILE}   auth: password (prompted every run)"
   if [ -f "$STATUS_FILE" ]; then
     log 'local status:'
     sed 's/^/  /' "$STATUS_FILE"
   fi
-  borg info
+  run_borg info
 }
 
 do_prune() {
@@ -513,7 +704,7 @@ do_prune() {
   local policy="keep-daily ${DEVBOX_BACKUP_KEEP_DAILY}, keep-weekly ${DEVBOX_BACKUP_KEEP_WEEKLY}, keep-monthly ${DEVBOX_BACKUP_KEEP_MONTHLY}"
   if [ "${1:-}" != '--yes' ]; then
     if [ ! -t 0 ]; then
-      die "not a terminal — pass --yes to prune non-interactively"
+      die "confirmation needs a terminal — rerun interactively (--yes skips only this confirmation, not password prompts)"
     fi
     log "prune policy: ${policy}"
     read -r -p 'delete archives beyond that policy? [y/N] ' ans
@@ -522,7 +713,7 @@ do_prune() {
       *) die 'aborted — nothing deleted' ;;
     esac
   fi
-  borg prune --list \
+  run_borg prune --list \
     --keep-daily "$DEVBOX_BACKUP_KEEP_DAILY" \
     --keep-weekly "$DEVBOX_BACKUP_KEEP_WEEKLY" \
     --keep-monthly "$DEVBOX_BACKUP_KEEP_MONTHLY"
@@ -534,11 +725,15 @@ usage() {
 usage: devbox-backup [command] [args]
 
   (default) backup   create a new archive (first run: interactive wizard)
-  wizard             (re)configure endpoint, keys and repository
+  wizard             (re)configure endpoint and repository
   list               list archives
   status             repository stats + local status file
   prune [--yes]      delete archives beyond the retention policy
   help               this help
+
+Every network command prompts for the Storage Box password and borg
+repository passphrase. Neither is stored; --yes never bypasses these prompts.
+Creating a new repository also asks for passphrase confirmation.
 
 knobs (environment): DEVBOX_BACKUP_PROFILE, DEVBOX_BACKUP_PORT,
   DEVBOX_BACKUP_REMOTE_PATH, DEVBOX_BACKUP_REPO_DIR,

@@ -165,23 +165,26 @@ port 23** (WebDAV cannot host a borg repository — no real locking means
 corruption — so SSH is the transport, not a fallback).
 
 - **First run is a wizard** (`su - developer -c 'devbox-backup'`): asks for
-  the box host, account and password. Before sending the password, it requires
-  you to verify the Storage Box SSH host-key fingerprint using a trusted
-  Hetzner source; the verified key is pinned in `~/.config/devbox-backup/`.
-  The password is used once to install a generated SSH key via Hetzner's
-  `install-ssh-key`, then discarded by default; only the explicit
-  persistent-password fallback stores it in the mode-600 config. The
-  repository passphrase (**cannot be recovered**) and the endpoint stay in
-  `~/.config/devbox-backup/config`, mode 600.
+  the box host, account and profile. Before sending the Storage Box password,
+  it requires you to verify the Storage Box SSH host-key fingerprint using a
+  trusted Hetzner source; the verified **server** key is pinned in
+  `~/.config/devbox-backup/`. Every network command then prompts for both the
+  Storage Box password and the borg repository passphrase (**cannot be
+  recovered**). Both are hidden, used only for that process, and never stored;
+  no client SSH key is generated, installed, or used. The endpoint alone stays
+  in `~/.config/devbox-backup/config`, mode 600. Run commands from an
+  interactive terminal—unattended backups are intentionally unsupported.
 - **The profile is the box identity, not the hostname.** Repositories live at
   `./devbox/<profile>` on the storage box. Reinit a box → answer the wizard
   with the same profile → backups resume in the old repository (attach,
   never re-init). Separate boxes use separate profiles.
 - **Restores merge into `$HOME` by default** behind a typed confirmation
   (`su - developer -c 'devbox-restore'`); `--dest` stages into a directory
-  for cherry-picking conflicted homes, `--dry-run` previews. When the archive
-  predates the current provisioning, re-running `install.sh` re-arms the
-  PATH hooks afterwards.
+  for cherry-picking conflicted homes, `--dry-run` previews. Restores prompt
+  for both secrets too; `--yes` skips only confirmations. Archives never
+  restore the local config, status, known_hosts, or legacy SSH keys. When the
+  archive predates the current provisioning, re-running `install.sh` re-arms
+  the PATH hooks afterwards.
 - **Version-pinned toolchains are excluded** (`~/.nvm`, `~/.rustup`,
   `~/.cargo/registry`, `~/.opencode/bin`, caches, `node_modules`, `target/`,
   `.venv`, `__pycache__`) — restoring those would resurrect stale tools over
@@ -263,6 +266,7 @@ Environment variables (set before running `install.sh`, or edit
 
 ```bash
 test/run-in-docker.sh                 # full install twice on your host's arch
+test/run-backup.sh                   # password-only backup/restore fixtures
 test/run-bootstrap.sh                # manifest and bootstrap tamper fixtures
 test/run-integrity.sh                # Rustup/OpenCode artifact tamper fixtures
 test/run-in-docker.sh ubuntu:26.10   # experiments only — not a supported target
@@ -274,6 +278,9 @@ checks the nvm security floor, malformed overrides, installer-environment
 isolation, upgrades through setup and `devbox-update`, and preservation of
 newer nvm releases.
 
+The backup test uses mocked Borg/SSH commands to prove fresh wizards never
+install keys, both secrets are prompted on every run, legacy configs are
+sanitized without being executed, and restores exclude authentication material.
 The bootstrap test uses a local Git remote to prove matching trees execute and
 modified, missing, extra, or symlinked trees are rejected before execution. The
 artifact test uses fixture downloaders to prove bad Rustup binaries and

@@ -16,10 +16,9 @@ if ! command -v borg >/dev/null 2>&1; then
   apt_install borgbackup
 fi
 if ! command -v sshpass >/dev/null 2>&1; then
-  # sshpass exists for exactly one moment: the wizard uses it a single time
-  # to install the generated SSH key, then the storage-box password is
-  # discarded — it is never written to disk (unless key auth is explicitly
-  # declined in the wizard).
+  # Both utilities prompt for the Storage Box password on every run. sshpass
+  # supplies it to SSH through the child environment; neither it nor the borg
+  # passphrase is written to disk, and client SSH keys are never used.
   apt_install sshpass
 fi
 
