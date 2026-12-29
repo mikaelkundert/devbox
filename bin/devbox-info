@@ -59,7 +59,13 @@ else
   fi
 fi
 printf ' configured: %s\n' "$CONFIGURED"
-printf " add:        su - %s -c 'opencode auth login <provider-id>'\n" "$DEVBOX_USER"
+# Same reader-awareness as devbox-banner: root needs the `su -` hop, the
+# developer user pastes the bare command.
+if [ "$(id -un)" = "$DEVBOX_USER" ]; then
+  printf ' add:        opencode auth login <provider-id>\n'
+else
+  printf " add:        su - %s -c 'opencode auth login <provider-id>'\n" "$DEVBOX_USER"
+fi
 printf '             e.g. hetzner | scaleway | verda (bare picker: opencode auth login)\n'
 
 section "── system ────────────────────────────────────────────"

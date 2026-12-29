@@ -176,4 +176,18 @@ FAKE_NVM
   test "$(grep -c 'ephemeral by design' <<<"$LOGIN_BANNER")" -eq 1
   test -z "$(su - developer -c true)"
   echo "== PASS: banner in developer login shells, silent when scripted =="
+
+  # Ready-to-paste hints are rendered for the reader: developer pastes the
+  # bare commands (they have no root to `su` with), root keeps the
+  # `su - developer -c` wrappers. Capture first — `grep -q` on a live pipe
+  # closes it at the first match and pipefail would turn the writer's
+  # SIGPIPE into a test failure.
+  DEV_BANNER_OUTPUT="$(su - developer -c devbox-banner)"
+  grep -q 'opencode auth login hetzner' <<<"$DEV_BANNER_OUTPUT"
+  if grep -q 'su - developer' <<<"$DEV_BANNER_OUTPUT"; then
+    echo "FAIL: developer-facing banner still shows su - wrappers" >&2
+    exit 1
+  fi
+  grep -q "su - developer -c 'opencode auth login" <<<"$(devbox-banner)"
+  echo "== PASS: banner hints match the reading user =="
 EOF

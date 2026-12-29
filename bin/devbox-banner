@@ -38,6 +38,19 @@ as_dev() {
   fi
 }
 
+# Ready-to-paste commands are written for whoever is reading the banner:
+# root cannot run user tools directly and gets the `su - developer -c` hop,
+# the developer user the bare command they can paste as-is. Both audiences
+# are real — pam_motd renders this banner as the logging-in user, and the
+# /etc/profile.d hook runs it in their own login shell.
+for_reader() {
+  if [ "$(id -un)" = "$DEVBOX_USER" ]; then
+    printf '%s' "$1"
+  else
+    printf "su - %s -c '%s'" "$DEVBOX_USER" "$1"
+  fi
+}
+
 # Pure bash substring — `tr ' ' '─'` would mangle multibyte chars, because
 # tr is byte-based in C locales.
 DASHES='────────────────────────────────────────────────────────────────────────────────'
@@ -140,11 +153,11 @@ label=add
 read -r -a new_providers <<< "$DEVBOX_PROVIDERS"
 for pr in "${new_providers[@]}"; do
   [ -n "$pr" ] || continue
-  printf "  %-9s  su - %s -c 'opencode auth login %s'\n" "$label" "$DEVBOX_USER" "$pr"
+  printf '  %-9s  %s\n' "$label" "$(for_reader "opencode auth login $pr")"
   label=''
 done
-printf "  %-9s  su - %s -c 'opencode auth login'  # interactive picker\n" '' "$DEVBOX_USER"
-row 'models'   "su - ${DEVBOX_USER} -c 'opencode models'  # after auth"
+printf '  %-9s  %s  # interactive picker\n' '' "$(for_reader 'opencode auth login')"
+row 'models'   "$(for_reader 'opencode models')  # after auth"
 
 # ── backups ───────────────────────────────────────────────────────────────
 # Local facts only (config existence + the status file the tools maintain):
@@ -178,8 +191,8 @@ fi
 printf '\n'
 row 'backups' "$bk_line"
 if [ "$bk_cfg" != 'yes' ]; then
-  printf "  %-9s  su - %s -c 'devbox-backup'   # wizard: storage box + first backup\n" 'backup' "$DEVBOX_USER"
-  printf "  %-9s  su - %s -c 'devbox-restore'  # pull a previous box's home back\n" 'restore' "$DEVBOX_USER"
+  printf '  %-9s  %s   # wizard: storage box + first backup\n' 'backup' "$(for_reader devbox-backup)"
+  printf "  %-9s  %s  # pull a previous box's home back\n" 'restore' "$(for_reader devbox-restore)"
 fi
 
 printf '\n'

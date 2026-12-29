@@ -152,7 +152,7 @@ below for reusable templates or reproducible installations.
 <!-- DEVBOX_CURL_BEGIN -->
 ```bash
 curl -fsSL "https://raw.githubusercontent.com/mikaelkundert/devbox/main/install.sh" -o /tmp/devbox-install.sh
-echo 'c16ccc40113b45dd794cacdf015fe19ab14b9fed131771a35dc7bc62d7c9e6a7  /tmp/devbox-install.sh' | sha256sum -c -
+echo '5545b1bd2f9c4fdcd01a1ba434a7f799282b3715ebba262f5a97d172f2942de2  /tmp/devbox-install.sh' | sha256sum -c -
 sudo bash /tmp/devbox-install.sh
 ```
 <!-- DEVBOX_CURL_END -->
@@ -316,7 +316,9 @@ demand, as any user:
 - docker + ufw state, convergence timestamp
 - opencode providers — which have stored credentials, plus ready-to-paste
   `opencode auth login <provider>` commands (default hints: Hetzner,
-  Scaleway, Verda — every other provider is on the interactive picker)
+  Scaleway, Verda — every other provider is on the interactive picker; the
+  `su - developer -c` wrapper around every ready-to-paste command is
+  dropped when the developer user is the one reading)
 - backup status — on fresh boxes ready-to-paste `devbox-backup` /
   `devbox-restore` commands; once configured, the profile and the age of the
   last backup (OVERDUE when older than `DEVBOX_BACKUP_STALE_DAYS`, default 7)
