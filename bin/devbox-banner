@@ -103,10 +103,15 @@ else
   ufw_state='(root only)'
 fi
 
+# Parse the state file, never source it: its summary line carries tool
+# output captured through a developer login shell (developer-influenced
+# bytes), and pam_motd runs this banner as root on every login. Callers
+# pass literal field names only.
+state_field() { sed -n "s/^$1=//p" /var/lib/devbox-setup/state 2>/dev/null | head -n1; }
 converged_line=''
 if [ -r /var/lib/devbox-setup/state ]; then
-  # shellcheck disable=SC1091  # root-written state, same trust as 90-finalize
-  . /var/lib/devbox-setup/state 2>/dev/null || true
+  converged_utc="$(state_field converged_utc)"
+  repo_ref="$(state_field repo_ref)"
   [ -n "${converged_utc:-}" ] && converged_line="${converged_utc} · repo_ref ${repo_ref:-n/a}"
 fi
 

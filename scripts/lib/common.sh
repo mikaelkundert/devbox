@@ -82,7 +82,21 @@ developer_home() {
 }
 
 # write_state "<summary>" — record convergence facts for MOTD / devbox-info.
+#
+# The summary arrives from a developer login shell (90-finalize captures
+# `node -v` & co. there), so PATH resolution runs through developer-owned
+# dotfiles and tool trees: treat every byte as developer-influenced. A raw
+# single quote in it would escape the quoted line below, and the banner and
+# info utilities used to execute this file as root — so keep only bytes
+# real version strings are made of and drop the rest loudly, never silently.
+# The other fields project from root-owned sources (date, uname, os-release,
+# git in /opt/devbox-setup) and stay inside that byte set by construction.
 write_state() {
+  local value
+  value="$(printf '%s' "$1" | LC_ALL=C tr -cd '[:alnum:] ._+=:/()~@#,-')"
+  if [ "$value" != "$1" ]; then
+    log "write_state: summary contained unsafe characters — sanitized"
+  fi
   mkdir -p "$DEVBOX_STATE_DIR"
   {
     printf 'converged_utc=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -91,6 +105,8 @@ write_state() {
     if command -v git >/dev/null 2>&1; then
       printf 'repo_ref=%s\n' "$(git -C /opt/devbox-setup rev-parse --short HEAD 2>/dev/null || echo n/a)"
     fi
-    printf "summary='%s'\n" "$1"
+    # value is whitelisted above, so nothing can escape these quotes — and
+    # the file stays inert even if something ever sources it again.
+    printf "summary='%s'\n" "$value"
   } > "${DEVBOX_STATE_DIR}/state"
 }

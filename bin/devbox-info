@@ -74,8 +74,12 @@ if [ "$(id -u)" -eq 0 ]; then
 else
   printf 'firewall:   (run as root to see ufw status)\n'
 fi
+# Parse, never source: the summary line carries developer-influenced tool
+# output, and this script may run as root.
+state_field() { sed -n "s/^$1=//p" /var/lib/devbox-setup/state 2>/dev/null | head -n1; }
 if [ -r /var/lib/devbox-setup/state ]; then
-  . /var/lib/devbox-setup/state 2>/dev/null || true
+  converged_utc="$(state_field converged_utc)"
+  repo_ref="$(state_field repo_ref)"
   printf 'converged:  %s (repo_ref: %s)\n' "${converged_utc:-n/a}" "${repo_ref:-n/a}"
 fi
 
