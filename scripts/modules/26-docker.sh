@@ -1,7 +1,8 @@
 #!/bin/bash
 # 26-docker: Docker CE from the official apt repository, on any architecture
 # (the repo line carries $(dpkg --print-architecture)). The devbox user is
-# added to the `docker` group — single-user scratch box, no sudo by design.
+# granted rootful daemon access through `docker` — intentionally trusted as
+# admin of this single-user scratch box; see the README's Docker privilege model.
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 
 require_root

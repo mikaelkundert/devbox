@@ -48,6 +48,19 @@ inside the devbox; “no sudo” does not mean “no root-equivalent access.”
 On LXC/LXD, this is container-level access and does not by itself grant access
 to the LXD host.
 
+### Docker privilege model
+
+Docker is intentionally installed with its standard rootful daemon, and
+`developer` is granted access through the `docker` group. This disposable,
+single-developer box treats the developer as trusted to administer the box;
+Docker access is provided for normal development workflows, not as a boundary
+between developer processes and root inside the devbox. As a result, code or
+container images run by `developer` can take over the devbox and access data
+available there. This does not by itself grant access to the cloud provider's
+host or, with the documented LXD setup, the LXD host. If the box ever needs to
+contain an untrusted developer account, this model should be revisited rather
+than treating “no sudo” as isolation.
+
 ## How it works
 
 ```
