@@ -31,9 +31,14 @@ The wizard asks for:
 
 - **host** — `u123456`, `u123456.your-storagebox.de`, or a sub-account host
   (a bare account id is completed with `.your-storagebox.de`),
+- **SSH host-key fingerprint** — before prompting for or sending the password,
+  the wizard scans the endpoint and requires the ED25519 SHA256 fingerprint(s)
+  to be confirmed against a trusted Hetzner source. Do not treat the fingerprint
+  shown by the wizard itself as trusted.
 - **username** — the account you connect with (main or sub-account name),
 - **password** — hidden input; used **once** to install a generated SSH key
-  via Hetzner's `install-ssh-key`, then discarded,
+  via Hetzner's `install-ssh-key`, then discarded by default (only the
+  explicit persistent-password fallback stores it in the mode-600 config),
 - **profile name** — this box's identity in the repository; see the
   lifecycle rules below,
 - **repository passphrase** — encrypts the archive; **cannot be recovered**,
@@ -150,8 +155,9 @@ shows dedup ratios. Stuck after an interrupted run:
 ## 5. Security notes
 
 - On-disk: config + SSH key + status live in `~/.config/devbox-backup/`
-  (dir 700, files 600). The storage-box password is **not** stored unless
-  you explicitly fall back to persistent password auth in the wizard.
+  (dir 700, files 600); the verified SSH host key is pinned there as well.
+  The storage-box password is **not** stored unless you explicitly fall back
+  to persistent password auth in the wizard.
 - The repository passphrase is the crown jewel — **it cannot be recovered**.
   It is inside the (encrypted) archives, so a fresh box restores it, but
   losing *both* the home and the passphrase loses the backups. Keep the
@@ -160,8 +166,10 @@ shows dedup ratios. Stuck after an interrupted run:
   An offline key copy is one command away — with the section-4 snippet
   sourced, run `borg key export "$DEVBOX_BACKUP_REPOSITORY" <file>` and put
   the result somewhere the storage box cannot reach.
-- SSH host keys are accepted on first use (TOFU), like every normal day-2
-  ssh workflow.
+- SSH uses the pinned host key with strict checking. Existing configurations
+  without a local pin will require the wizard to verify the fingerprint before
+  connecting; a changed host key must be verified out of band before replacing
+  the pin.
 
 ## 6. Troubleshooting
 
@@ -173,7 +181,7 @@ shows dedup ratios. Stuck after an interrupted run:
 | `no repository at ssh://…` (restore) | wrong profile — pick another with `--profile <name>` |
 | `wrong passphrase` loop | the repository passphrase from creation time is required to attach |
 | `Repository ... does not exist` (backup) | normal on first contact — the wizard offers to create it |
-| host key warnings | Hetzner infra rotation: `ssh-keygen -R "[uXXXXX.your-storagebox.de]:23"` |
+| host key warnings | Verify any Hetzner rotation out of band, then remove the old pin with `ssh-keygen -f ~/.config/devbox-backup/known_hosts -R "[uXXXXX.your-storagebox.de]:23"`; the next interactive run will ask you to confirm the new fingerprint |
 | storage box full, prune not helping | borg keeps space until compaction; run the snippet with `borg compact` |
 
 ## Appendix: append-only mode (defense in depth)
