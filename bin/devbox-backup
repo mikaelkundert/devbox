@@ -61,6 +61,32 @@ DEVBOX_BACKUP_CONNECT_TIMEOUT="${DEVBOX_BACKUP_CONNECT_TIMEOUT:-15}" # seconds p
 log() { printf '[devbox-backup] %s\n' "$*"; }
 die() { printf '[devbox-backup] ERROR: %s\n' "$*" >&2; exit 1; }
 
+# Hetzner's published Storage Box host keys, as listed at HETZNER_HOSTKEY_URL.
+# Every Storage Box host server answers with one of them, so the ED25519
+# entry — the only key the probe below records — is embedded here and
+# compared against the probe. The probe result travels over the connection a
+# first-contact impostor would control; this constant instead arrives with
+# the repo through the SHA-256 manifest verification chain, which is as out
+# of band as opening the page yourself. A match pins the key without asking
+# for typed confirmation; any mismatch (typically a Hetzner rotation this
+# copy has not caught up with) falls back to typed confirmation against the
+# page. Deliberately constants, not knobs: an invoking shell must not bend
+# a trust anchor, for the same reason the auth env variables are unset
+# below. On a Hetzner rotation, refresh this block and the page stays the
+# deciding reference in the meantime.
+HETZNER_HOSTKEY_URL='https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys'
+HETZNER_ED25519_SHA256='SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM'
+# The full published set, both hash formats — display-only help for the
+# typed fallback; nothing but the ED25519 SHA256 value is ever compared.
+HETZNER_HOSTKEY_REFERENCE='SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM (ED25519)
+SHA256:EMlfI8GsRIfpVkoW1H2u0zYVpFGKkIMKHFZIRkf2ioI (RSA)
+SHA256:RWkLouD9tfTwdboJOzjiWo5njZI59Hcta82ttAWxDA0 (DSA)
+SHA256:oDHZqKXnoMtgvPBjjC57pcuFez28roaEuFcfwyg8O5c (ECDSA)
+MD5:12:cd:bd:c7:de:76:91:34:1c:24:31:24:55:40:ab:87 (ED25519)
+MD5:3d:7b:6f:99:5f:68:53:21:73:15:f9:2e:6b:3a:9f:e3 (RSA)
+MD5:4a:6a:54:ba:fd:4c:97:0c:6f:4f:ab:fa:f5:7a:0c:87 (DSA)
+MD5:7c:48:da:35:ec:9e:39:9a:65:8d:55:c6:b9:75:5c:13 (ECDSA)'
+
 # The server host key is fetched with a no-auth SSH probe into a temporary
 # known_hosts file. ssh-keyscan held this role until openssh-client 10.2p1
 # (Ubuntu 26.04): under any terminal (pty) it either dies instantly and
@@ -69,11 +95,13 @@ die() { printf '[devbox-backup] ERROR: %s\n' "$*" >&2; exit 1; }
 # key. The probe connects with BatchMode and every authentication method
 # disabled: the key exchange records the server's ED25519 host key, then the
 # connection ends at the auth phase with Permission denied — no password can
-# be (or is) sent. The key stays in the temporary file until the fingerprint
-# is independently confirmed below; only then is it pinned.
+# be (or is) sent. The key stays in the temporary file until its fingerprint
+# is confirmed below — automatically against the published fingerprint
+# embedded in this tool, or by typed confirmation against the page — and
+# only then is it pinned.
 verify_storage_box_host_key() {
   local host="$1" port="$2" boxuser="${3:-}" target attempt=0 probe_out \
-        scan_file known_hosts_tmp expected='' actual expected_sorted
+        scan_file known_hosts_tmp expected='' actual expected_sorted actual_lc known_lc
   if [ ! -t 0 ]; then
     die "Storage Box host key is not pinned — run the wizard interactively and verify the fingerprint out of band"
   fi
@@ -121,17 +149,40 @@ verify_storage_box_host_key() {
     die "could not calculate the Storage Box host key fingerprint"
   fi
 
-  printf '\nVerify the ED25519 fingerprint(s) below using a trusted Hetzner source.\n'
-  printf 'Do not trust a fingerprint obtained only from this connection:\n%s\n' "$actual"
-  if ! read -r -p 'Enter the independently verified fingerprint(s), comma-separated: ' expected; then
-    rm -f "$scan_file" "$known_hosts_tmp"
-    die "host key fingerprint confirmation cancelled"
-  fi
-  expected="${expected//[[:space:]]/}"
-  expected_sorted="$(printf '%s\n' "$expected" | tr ',' '\n' | sed '/^$/d' | sort -u)"
-  if [ -z "$expected_sorted" ] || [ "$expected_sorted" != "$actual" ]; then
-    rm -f "$scan_file" "$known_hosts_tmp"
-    die "Storage Box host key fingerprint did not match; no password was sent"
+  # Compare case-insensitively: pasted text may differ in 'SHA256:' prefix
+  # casing, and both sides pass through the same transform — a false match
+  # would need a base64 body differing only in case, which no real
+  # fingerprint has. Sort after lowercasing so both sides have one order.
+  actual_lc="$(printf '%s\n' "$actual" | tr '[:upper:]' '[:lower:]' | sort -u)"
+  known_lc="$(printf '%s' "$HETZNER_ED25519_SHA256" | tr '[:upper:]' '[:lower:]')"
+  if [ "$actual_lc" = "$known_lc" ]; then
+    printf '\nED25519 host key of %s:%s matches the fingerprint published by Hetzner — pinning it.\n' "$host" "$port"
+    printf 'Published host keys: %s\n' "$HETZNER_HOSTKEY_URL"
+  else
+    printf '\nThe ED25519 fingerprint(s) recorded from this connection:\n%s\n' "$actual"
+    printf '\nDo not trust a fingerprint obtained only from this connection.\n'
+    printf 'Hetzner publishes the Storage Box host keys here: %s\n' "$HETZNER_HOSTKEY_URL"
+    printf '\nEmbedded copy of that published list (the page wins if it is newer):\n'
+    printf '%s\n' "$HETZNER_HOSTKEY_REFERENCE" | sed 's/^/  /'
+    printf '\nIf the recorded fingerprint(s) match the ED25519 entry above, confirm by\n'
+    printf 'entering the SHA256:… value(s) — a whole copied line is fine too.\n'
+    if ! read -r -p 'Verified ED25519 SHA256 fingerprint(s), comma-separated: ' expected; then
+      rm -f "$scan_file" "$known_hosts_tmp"
+      die "host key fingerprint confirmation cancelled"
+    fi
+    # Keep only the SHA256:… token of each comma-separated piece, so a pasted
+    # 'SHA256:… (ED25519)' line works as well as a bare value. The class
+    # includes '-' even though base64 never has it: extraction is lenient by
+    # design, the exact set comparison below is what decides. '|| true':
+    # grep exits 1 when no token is found at all, and the empty result must
+    # reach the mismatch branch below instead of killing the script.
+    expected_sorted="$(printf '%s\n' "$expected" | tr ',' '\n' \
+      | grep -oiE 'sha256:[A-Za-z0-9+/=-]+' | tr '[:upper:]' '[:lower:]' | sort -u \
+      || true)"
+    if [ -z "$expected_sorted" ] || [ "$expected_sorted" != "$actual_lc" ]; then
+      rm -f "$scan_file" "$known_hosts_tmp"
+      die "Storage Box host key fingerprint did not match; no password was sent"
+    fi
   fi
 
   awk -v endpoint="[$host]:$port" '$1 !~ /^#/ { print endpoint, $2, $3 }' \

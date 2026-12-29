@@ -45,10 +45,19 @@ Run this from an interactive terminal. The wizard asks for:
 - **SSH host-key fingerprint** — before prompting for or sending the password,
   the wizard probes the endpoint over SSH — a connection with every
   authentication method disabled, so it cannot send a secret — and records
-  the server's ED25519 public host key, whose SHA256 fingerprint(s) must be
-  confirmed against a trusted Hetzner source. Do not treat the fingerprint
-  shown by the wizard itself as trusted. This pins the **server's public host
-  key**; it is not a client login credential,
+  the server's ED25519 public host key. Its SHA256 fingerprint is compared
+  with the fingerprints Hetzner publishes at
+  <https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys>;
+  a copy of that list is embedded in the tool itself, and every Storage Box
+  host server presents one of the published keys. When the probed
+  fingerprint matches the embedded ED25519 value, the key is pinned with no
+  further questions. When it does not — typically because Hetzner rotated a
+  key and the embedded copy has not caught up — the wizard prints the link
+  and the embedded list and asks you to confirm the fingerprint against the
+  page. Do not confirm a fingerprint shown only by the wizard: the page (or
+  a match with the embedded copy) is the trusted source, not the
+  connection. This pins the **server's public host key**; it is not a
+  client login credential,
 - **username** — the account you connect with (main or sub-account name),
 - **profile name** — this box's identity in the repository; see the lifecycle
   rules below,
@@ -67,7 +76,9 @@ all authentication methods disabled), which replaces `ssh-keyscan` —
 `openssh-client` 10.2p1 (Ubuntu 26.04) breaks `ssh-keyscan` in terminal
 contexts, and this step is interactive by definition. Fingerprint verification
 still uses `ssh-keygen` to inspect the
-server's public host key. When creating a new repository, the wizard asks
+server's public host key, compared against the embedded copy of
+Hetzner's published fingerprints, with typed confirmation only as
+the rotation fallback. When creating a new repository, the wizard asks
 for the borg passphrase a second time to confirm it; attaching to an existing
 repository uses the single prompt (apart from explicit wrong-passphrase retries).
 
@@ -269,7 +280,14 @@ parser validation.
   first wizard run, before any other protection exists. Existing
   configurations without a local pin require interactive fingerprint
   verification before connecting; a changed host key must be verified out of
-  band before replacing the pin.
+  band before replacing the pin. The published fingerprints are embedded in
+  the tools and compared automatically: that copy counts as out of band
+  because it reaches the box through the repo and its SHA-256 manifest
+  verification, not over the Storage Box connection an impostor would
+  control — the opposite of the wizard's own probe output, which must never
+  be typed back in as "verified". If Hetzner rotates a key, the embedded
+  copy goes stale, the wizard falls back to typed verification against the
+  page, and a repo update restores automatic matching.
 
 ### Legacy key revocation
 
@@ -309,6 +327,7 @@ private key can still authenticate outside these utilities.
 | `no repository at ssh://…` (restore) | wrong profile — pick another with `--profile <name>` |
 | `wrong passphrase` loop | enter the repository passphrase from creation time; it is prompted again on the next run |
 | `Repository ... does not exist` (backup) | normal on first contact — the wizard offers to create it |
+| `Storage Box host key fingerprint did not match` (typed confirmation) | the probed key is not the one Hetzner publishes — either the embedded copy predates a Hetzner rotation (re-check <https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys>, update the repo, re-run) or something is tampering with the connection — do not proceed on a lingering doubt |
 | host key warnings | Verify any Hetzner rotation out of band, then remove the old pin with `ssh-keygen -f ~/.config/devbox-backup/known_hosts -R "[uXXXXX.your-storagebox.de]:23"`; the next interactive run will ask you to confirm the new fingerprint |
 | old private key still works | Remove its public key from the Storage Box `.ssh/authorized_keys`; changing the local client cannot revoke it remotely |
 | storage box full, prune not helping | borg keeps space until compaction; use the interactive raw-maintenance pattern with `borg compact` |

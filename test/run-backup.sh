@@ -154,7 +154,15 @@ for arg in "$@"; do
   fi
 done
 [ "${1:-}" = '-lf' ] || exit 98
-printf '256 SHA256:fixture-host mock (ED25519)\n'
+# The ssh_keygen_hetzner trigger reports the real ED25519 value from
+# Hetzner's docs page — the same literal the tools embed as
+# HETZNER_ED25519_SHA256. Keep the two in sync, or the auto-pinning
+# wizard cases below cannot hit their code path.
+if [ -e "$TEST_STATE/ssh_keygen_hetzner" ]; then
+  printf '256 SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM ssh-host-key (ED25519)\n'
+else
+  printf '256 SHA256:fixture-host mock (ED25519)\n'
+fi
 MOCK
 
 cat > "$MOCK_BIN/ssh-copy-id" <<'MOCK'
@@ -509,6 +517,62 @@ if grep -Fq 'Storage Box password' "$TEST_ROOT/hostkey-probe-refused.log"; then
   exit 1
 fi
 echo '== PASS: unreachable Storage Box fails before any secret is prompted =='
+
+# When the probe reports the ED25519 key Hetzner publishes — the copy
+# embedded in the tools, which reaches the box via the verified repo
+# rather than the connection — the restore wizard pins it with no typed
+# question. The prompt itself, the link, and the word of the wizard must
+# not be part of that decision.
+new_case hostkey-published-restore 'newbox-20260101T000000Z'
+touch "$CASE_STATE/ssh_keygen_hetzner"
+chown developer:developer "$CASE_STATE/ssh_keygen_hetzner"
+run_interactive "$CASE_HOME" "$CASE_STATE" \
+  $'u123456\n\n\nnewbox\nwizard-box\nwizard-borg\n' \
+  "$TEST_ROOT/hostkey-published-restore.log" \
+  "bash /work/bin/devbox-restore --archive newbox-20260101T000000Z --dest $CASE_HOME/out --yes"
+assert_host_key_pin "$CASE_HOME"
+assert_probe_options "$CASE_STATE"
+grep -Fq 'matches the fingerprint published by Hetzner' "$TEST_ROOT/hostkey-published-restore.log"
+grep -Fq 'https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys' "$TEST_ROOT/hostkey-published-restore.log"
+if grep -Fq 'Verified ED25519 SHA256 fingerprint' "$TEST_ROOT/hostkey-published-restore.log"; then
+  echo 'FAIL: the published fingerprint still required typed confirmation' >&2
+  exit 1
+fi
+assert_no_secret_output "$TEST_ROOT/hostkey-published-restore.log" wizard-box wizard-borg
+echo '== PASS: restore pins the published host key without typed confirmation =='
+
+# Same auto-pinning path through the backup wizard.
+new_case hostkey-published-backup 'newbox-20260101T000000Z'
+touch "$CASE_STATE/ssh_keygen_hetzner"
+chown developer:developer "$CASE_STATE/ssh_keygen_hetzner"
+run_interactive "$CASE_HOME" "$CASE_STATE" \
+  $'u123456\n\n\nnewbox\nwizard-box\nwizard-borg\n' \
+  "$TEST_ROOT/hostkey-published-backup.log" 'bash /work/bin/devbox-backup'
+assert_host_key_pin "$CASE_HOME"
+assert_probe_options "$CASE_STATE"
+grep -Fq 'matches the fingerprint published by Hetzner' "$TEST_ROOT/hostkey-published-backup.log"
+if grep -Fq 'Verified ED25519 SHA256 fingerprint' "$TEST_ROOT/hostkey-published-backup.log"; then
+  echo 'FAIL: the published fingerprint still required typed confirmation' >&2
+  exit 1
+fi
+assert_no_secret_output "$TEST_ROOT/hostkey-published-backup.log" wizard-box wizard-borg
+echo '== PASS: backup pins the published host key without typed confirmation =='
+
+# A probed fingerprint that is not the published one — here the fixture's
+# key — is pinned only through the typed fallback. A whole copied page
+# line ('SHA256:… (ED25519)') must count, because that is what the page
+# shows, and the fallback output must carry the link and the embedded list.
+new_case hostkey-labeled-entry 'newbox-20260101T000000Z'
+run_interactive "$CASE_HOME" "$CASE_STATE" \
+  $'u123456\n\n\nSHA256:fixture-host (ED25519)\nnewbox\nwizard-box\nwizard-borg\n' \
+  "$TEST_ROOT/hostkey-labeled-entry.log" \
+  "bash /work/bin/devbox-restore --archive newbox-20260101T000000Z --dest $CASE_HOME/out --yes"
+assert_host_key_pin "$CASE_HOME"
+grep -Fq 'Do not trust a fingerprint obtained only from this connection' "$TEST_ROOT/hostkey-labeled-entry.log"
+grep -Fq 'https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys' "$TEST_ROOT/hostkey-labeled-entry.log"
+grep -Fq 'SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM (ED25519)' "$TEST_ROOT/hostkey-labeled-entry.log"
+assert_no_secret_output "$TEST_ROOT/hostkey-labeled-entry.log" wizard-box wizard-borg
+echo '== PASS: typed fallback accepts a whole copied fingerprint line =='
 
 # Legacy key config is migrated before Borg runs. The config itself tries to
 # suppress prompts with SECRETS_READY=1; that must not work.

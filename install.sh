@@ -63,10 +63,10 @@ log "candidate commit: ${CANDIDATE_COMMIT}"
 
 cat > "$WORK_DIR/expected.raw" <<'DEVBOX_MANIFEST'
 __DEVBOX_MANIFEST_BEGIN__
-b99ca3d0c0fbc1cf5f78a00d958de2f93ba29c2cd669b46521e05f53f18ec5bc  bin/devbox-backup
+e4df87639d03c44ecd4656184641560b5c64e4588a799d816494fca8b4cf280a  bin/devbox-backup
 b44fcf805b49bf0c03e7e34d4668ea5609d2e1ea5d8f2f1f7e992c2da79e7f28  bin/devbox-banner
 17c9766d2fb8c766f2b9c7085b9dc4f30bc6ed9cb2e92eb731fcaf0f025cd975  bin/devbox-info
-ad2ddc311e50d7d328fcc2b4001385f749c8d4c623f0ba4208e26b5278c8f4c5  bin/devbox-restore
+b95470badd6ab7e2aaa47febe30401665a5a7d0d36fb8e35095045c1abd274b7  bin/devbox-restore
 173c0e924a5f3386070e0e99f6021632070bb78648a5ddeb6df8e623b942fb3c  bin/devbox-update
 89635435cec973813ebde625d195248ddcda9a3395721852337bc0467f556579  bin/set-repo
 e333e2033e32eab59431e21cec7c39ac7b8bbd17c2a917a84357205a3f570649  scripts/install.sh

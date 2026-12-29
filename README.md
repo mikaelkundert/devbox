@@ -152,7 +152,7 @@ below for reusable templates or reproducible installations.
 <!-- DEVBOX_CURL_BEGIN -->
 ```bash
 curl -fsSL "https://raw.githubusercontent.com/mikaelkundert/devbox/main/install.sh" -o /tmp/devbox-install.sh
-echo 'f9188699f266f0397a48799a6f9c3eddb8e6d2d5cc09762a87da97ae76ffdcad  /tmp/devbox-install.sh' | sha256sum -c -
+echo 'da31e14734922f833647f45747146df46307c6bbc872d8b7786ebdddc1df583b  /tmp/devbox-install.sh' | sha256sum -c -
 sudo bash /tmp/devbox-install.sh
 ```
 <!-- DEVBOX_CURL_END -->
@@ -258,9 +258,12 @@ corruption — so SSH is the transport, not a fallback).
 
 - **First run is a wizard** (`su - developer -c 'devbox-backup'`): asks for
   the box host, account and profile. Before sending the Storage Box password,
-  it requires you to verify the Storage Box SSH host-key fingerprint using a
-  trusted Hetzner source; the verified **server** key is pinned in
-  `~/.config/devbox-backup/`. Every network command then prompts for both the
+  it verifies the Storage Box SSH host key against the fingerprints
+  [Hetzner publishes](https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys)
+  — a copy is embedded in the tool, a match pins the **server** key
+  automatically, a mismatch (typically a Hetzner rotation) asks you to
+  confirm against that page. The pin lives in `~/.config/devbox-backup/`.
+  Every network command then prompts for both the
   Storage Box password and the borg repository passphrase (**cannot be
   recovered**). Both are hidden, used only for that process, and never stored;
   no client SSH key is generated, installed, or used. The endpoint alone stays
