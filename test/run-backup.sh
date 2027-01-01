@@ -426,6 +426,29 @@ assert_probe_options "$CASE_STATE"
 assert_no_secret_output "$TEST_ROOT/fresh-backup.log" wizard-box wizard-borg
 echo '== PASS: fresh backup wizard is password-only and stores no secrets =='
 
+# SDK payloads are reproducible through devbox-setup-sfdk. They must be excluded
+# even when an existing box has replaced the default excludes file with its own.
+new_case sdk-excludes 'newbox-20260101T000000Z'
+cp "$TEST_ROOT/fresh-backup/.config/devbox-backup/config" \
+  "$CASE_HOME/.config/devbox-backup/config"
+cp "$TEST_ROOT/fresh-backup/.config/devbox-backup/known_hosts" \
+  "$CASE_HOME/.config/devbox-backup/known_hosts"
+printf '# customized excludes: no SDK patterns here\n' > "$CASE_HOME/.config/devbox-backup/excludes"
+grep -Fxq './SailfishOS' "$TEST_ROOT/fresh-backup/.config/devbox-backup/excludes"
+grep -Fxq './.config/SailfishSDK' "$TEST_ROOT/fresh-backup/.config/devbox-backup/excludes"
+run_interactive "$CASE_HOME" "$CASE_STATE" \
+  $'sdk-box\nsdk-borg\n' \
+  "$TEST_ROOT/sdk-excludes.log" 'bash /work/bin/devbox-backup'
+for pattern in 'sh:SailfishOS' 'sh:.config/SailfishSDK'; do
+  grep -Fq "$pattern" "$CASE_STATE/borg-args"
+done
+if grep -Fq 'Sailfish' "$CASE_HOME/.config/devbox-backup/excludes"; then
+  echo 'FAIL: SDK exclusion test did not use a customized excludes file' >&2
+  exit 1
+fi
+assert_no_secret_output "$TEST_ROOT/sdk-excludes.log" sdk-box sdk-borg
+echo '== PASS: SDK payloads are excluded with customized backup excludes =='
+
 # Fresh restore wizard: attach-only setup followed by extraction must use the
 # same password-only path and unconditionally exclude local auth material.
 new_case fresh-restore 'newbox-20260101T000000Z'
@@ -441,6 +464,9 @@ assert_host_key_pin "$CASE_HOME"
 assert_no_forbidden_keyscan "$CASE_STATE"
 assert_probe_options "$CASE_STATE"
 for pattern in \
+  'sh:SailfishOS' \
+  'sh:.config/SailfishSDK' \
+  'sh:.local/bin/sfdk' \
   'sh:.config/devbox-backup/config' \
   'sh:.config/devbox-backup/config.*' \
   'sh:.config/devbox-backup/status' \
@@ -666,6 +692,9 @@ assert_password_only_rsh "$CASE_STATE"
 [ ! -e "$CASE_HOME/.config/devbox-backup/id_ed25519.pub" ]
 assert_legacy_temp_files_removed "$CASE_HOME"
 for pattern in \
+  'sh:SailfishOS' \
+  'sh:.config/SailfishSDK' \
+  'sh:.local/bin/sfdk' \
   'sh:.config/devbox-backup/config' \
   'sh:.config/devbox-backup/config.*' \
   'sh:.config/devbox-backup/status' \
@@ -727,4 +756,46 @@ if [ -f "$CASE_STATE/borg-args" ] && grep -Eq '^extract( |$)' "$CASE_STATE/borg-
   exit 1
 fi
 echo '== PASS: partial borg list failures stop restore before extraction =='
+
+# Argument fixtures above prove wiring; this real local repository proves the
+# shell patterns themselves omit SDK payloads without excluding project files.
+apt-get install -y --no-install-recommends borgbackup >/dev/null
+export BORG_PASSPHRASE='local-pattern-fixture-only'
+borg init --encryption=repokey /tmp/devbox-backup-pattern-repo >/dev/null 2>&1
+mkdir -p /tmp/devbox-backup-pattern-home/SailfishOS \
+  /tmp/devbox-backup-pattern-home/.config/SailfishSDK
+printf 'excluded\n' > /tmp/devbox-backup-pattern-home/SailfishOS/payload
+printf 'excluded\n' > /tmp/devbox-backup-pattern-home/.config/SailfishSDK/config
+printf 'included\n' > /tmp/devbox-backup-pattern-home/project-file
+cd /tmp/devbox-backup-pattern-home
+borg create \
+  --exclude 'sh:SailfishOS' \
+  --exclude 'sh:.config/SailfishSDK' \
+  /tmp/devbox-backup-pattern-repo::fixture .
+borg list /tmp/devbox-backup-pattern-repo::fixture > /tmp/devbox-backup-pattern-list
+grep -Eq ' project-file$' /tmp/devbox-backup-pattern-list
+if grep -Eq 'SailfishOS|SailfishSDK' /tmp/devbox-backup-pattern-list; then
+  echo 'FAIL: real Borg archive contains SDK payload paths' >&2
+  exit 1
+fi
+echo '== PASS: real Borg patterns exclude SDK payloads and keep projects =='
+
+# Simulate an archive created before SDK guards existed. Restore must filter its
+# SDK payloads and generated wrapper while retaining ordinary project files.
+mkdir -p /tmp/devbox-backup-pattern-home/.local/bin
+printf 'old wrapper\n' > /tmp/devbox-backup-pattern-home/.local/bin/sfdk
+cd /tmp/devbox-backup-pattern-home
+borg create /tmp/devbox-backup-pattern-repo::old .
+mkdir -p /tmp/devbox-backup-pattern-restore
+cd /tmp/devbox-backup-pattern-restore
+borg extract \
+  --exclude 'sh:SailfishOS' \
+  --exclude 'sh:.config/SailfishSDK' \
+  --exclude 'sh:.local/bin/sfdk' \
+  /tmp/devbox-backup-pattern-repo::old
+[ -f project-file ]
+[ ! -e SailfishOS ]
+[ ! -e .config/SailfishSDK ]
+[ ! -e .local/bin/sfdk ]
+echo '== PASS: old archives cannot restore SDK payloads or wrappers =='
 EOF

@@ -16,7 +16,10 @@ version.
    target (exotic architectures may trigger nvm's source-build fallback).
    Unlisted targets require explicit reviewed target/hash overrides rather
    than unverified execution; the Docker repo line carries
-   `$(dpkg --print-architecture)`.
+   `$(dpkg --print-architecture)`. The optional `devbox-setup-sfdk` utility is
+   the exception: upstream supports only x86-64 hosts, so it fails clearly on
+   other architectures instead of affecting the architecture-neutral base
+   provisioning.
 2. **Devboxes are disposable.** Every environment is a scratch space for one
    development session: *create → verify → develop → push your work →
    destroy*. Nothing on the box is precious; all state that matters lives in
@@ -152,7 +155,7 @@ below for reusable templates or reproducible installations.
 <!-- DEVBOX_CURL_BEGIN -->
 ```bash
 curl -fsSL "https://raw.githubusercontent.com/mikaelkundert/devbox/main/install.sh" -o /tmp/devbox-install.sh
-echo '5545b1bd2f9c4fdcd01a1ba434a7f799282b3715ebba262f5a97d172f2942de2  /tmp/devbox-install.sh' | sha256sum -c -
+echo '8d21b90253ac05643fc5e1233fd21e3b34578d21b258745966cdf2c30f62ef26  /tmp/devbox-install.sh' | sha256sum -c -
 sudo bash /tmp/devbox-install.sh
 ```
 <!-- DEVBOX_CURL_END -->
@@ -235,6 +238,7 @@ opencode auth login     # first-run auth — hetzner / scaleway / verda / …
 | `devbox-info` | any | versions (node/npm/cargo/opencode/docker), host facts, convergence date, configured opencode providers |
 | `devbox-banner` | any | the login banner on demand: host facts, toolchains, docker/ufw, opencode providers + help |
 | `devbox-update` | root | apt upgrade + `rustup update` + nvm/node upgrade + `opencode upgrade` |
+| `devbox-setup-sfdk` | root, interactive | optionally install the headless Sailfish SDK CLI + Docker build engine and the pinned aarch64 target; see `docs/sailfish-sdk.md` |
 | `devbox-backup` | user | wizard → borg backup of `$HOME` to a Storage Box (SSH :23); also `list` / `status` / `prune` |
 | `devbox-restore` | user | fresh-box wizard → archive picker → merge into `$HOME` (or `--dest` staging, `--dry-run` preview) |
 
@@ -277,14 +281,18 @@ corruption — so SSH is the transport, not a fallback).
   (`su - developer -c 'devbox-restore'`); `--dest` stages into a directory
   for cherry-picking conflicted homes, `--dry-run` previews. Restores prompt
   for both secrets too; `--yes` skips only confirmations. Archives never
-  restore the local config, status, known_hosts, or legacy SSH keys. When the
-  archive predates the current provisioning, re-running `install.sh` re-arms
-  the PATH hooks afterwards.
+  restore the local config, status, known_hosts, legacy SSH keys, SDK payloads,
+  or the generated `sfdk` wrapper. When the archive predates the current
+  provisioning, re-running `install.sh` re-arms the PATH hooks afterwards.
 - **Version-pinned toolchains are excluded** (`~/.nvm`, `~/.rustup`,
-  `~/.cargo/registry`, `~/.opencode/bin`, caches, `node_modules`, `target/`,
-  `.venv`, `__pycache__`) — restoring those would resurrect stale tools over
-  fresh ones. Instead, tiny manifests of npm/cargo globals are captured to
-  `~/.config/devbox-backup/manifests/` for reinstallation after a restore.
+  `~/.cargo/registry`, `~/.opencode/bin`, `~/SailfishOS`,
+  `~/.config/SailfishSDK`, caches, `node_modules`, `target/`, `.venv`,
+  `__pycache__`) — restoring those would resurrect stale tools over fresh
+  ones. The Sailfish exclusions remain mandatory with customized exclude
+  files and when restoring older archives; the generated `sfdk` wrapper is
+  also filtered on restore. Instead, tiny manifests of npm/cargo globals are
+  captured to `~/.config/devbox-backup/manifests/` for reinstallation after a
+  restore.
 - Retention: 7 daily / 4 weekly / 6 monthly via `devbox-backup prune`.
 
 The login banner shows backup state — set-up commands on a fresh box, or the
@@ -377,6 +385,7 @@ test/run-in-docker.sh                 # full install twice on your host's arch
 test/run-backup.sh                   # password-only backup/restore fixtures
 test/run-bootstrap.sh                # manifest and bootstrap tamper fixtures
 test/run-integrity.sh                # Rustup/OpenCode artifact tamper fixtures
+test/run-sfdk.sh                     # mocked Sailfish SDK setup/tamper fixtures
 test/run-in-docker.sh ubuntu:26.10   # experiments only — not a supported target
 ```
 
@@ -399,7 +408,12 @@ manifests/archives are rejected before installation or execution. It
 also attempts developer symlink substitution against artifact and profile
 paths, checks wrong-version rejection on consecutive runs, and table-tests
 architecture selection and missing host data. Good fixtures install and second
-runs do not download again.
+runs do not download again. The Sailfish SDK fixture verifies license gating,
+artifact tamper rejection, headless Docker installation, custom 5.2.0.23
+target installation, and second-run convergence without repeating downloads.
+The backup test also proves SDK payloads stay excluded with customized
+exclude files and uses real local Borg repositories to verify backup patterns
+and old-archive restore filtering.
 
 ## Troubleshooting
 
@@ -417,6 +431,10 @@ runs do not download again.
   translates the common Hetzner Console mistakes (SSH support disabled,
   wrong sub-account name, remote-path mismatch). Full runbook:
   `docs/backup.md`.
+- **Sailfish SDK**: run `devbox-setup-sfdk` as root in an interactive terminal.
+  It is optional, x86-64-only, and needs substantial disk space plus X11/Qt
+  libraries even though no GUI is used. Full setup/target/troubleshooting
+  guide: `docs/sailfish-sdk.md`.
 - **Running in a container (LXC/LXD)**: swap and ufw self-skip — a container
   shares its host's swap table and cannot load netfilter modules, so both
   are host-side jobs (**docs/lxc.md**). Docker needs
@@ -429,6 +447,6 @@ runs do not download again.
 install.sh    self-contained curl/cloud-init bootstrap + embedded manifest
 scripts/      install.sh + lib/{common,integrity}.sh + provisioning.sha256 + modules/
 bin/          set-repo (retarget/refresh bootstrap + README hashes); devbox-* tools
-docs/         hetzner.md, upcloud.md, lxc.md (create/verify/destroy), backup.md
-test/         run-in-docker.sh, run-bootstrap.sh, run-integrity.sh
+docs/         provider runbooks, backup.md, sailfish-sdk.md
+test/         run-in-docker.sh, run-bootstrap.sh, run-integrity.sh, run-sfdk.sh, run-backup.sh
 ```

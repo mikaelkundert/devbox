@@ -1,0 +1,513 @@
+#!/bin/bash
+# devbox-setup-sfdk — install the optional headless Sailfish SDK and one target.
+#
+# Run as root in an interactive terminal. The SDK installer and sfdk itself run
+# as DEVBOX_USER; only apt and artifact staging run as root. The build engine is
+# Docker-based, so VirtualBox and the emulator are not required.
+#
+# Self-contained day-2 utility: reviewed artifact pins and the small download /
+# verification helpers are embedded because scripts/lib is not installed with
+# the bin/devbox-* commands. The online installer's subsequent repository
+# downloads are a separate upstream trust boundary; see docs/sailfish-sdk.md.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+umask 077
+
+log() { printf '[devbox-setup-sfdk] %s\n' "$*"; }
+die() { printf '[devbox-setup-sfdk] ERROR: %s\n' "$*" >&2; exit 1; }
+
+DEVBOX_USER="${DEVBOX_USER:-developer}"
+DEFAULT_SDK_VERSION='3.13.5'
+DEFAULT_TARGET_VERSION='5.2.0.23'
+DEFAULT_TARGET_ARCH='aarch64'
+SDK_VERSION="${SFDK_SDK_VERSION:-$DEFAULT_SDK_VERSION}"
+TARGET_VERSION="${SFDK_TARGET_VERSION:-$DEFAULT_TARGET_VERSION}"
+TARGET_ARCH="${SFDK_TARGET_ARCH:-$DEFAULT_TARGET_ARCH}"
+
+# Overriding an artifact version/architecture requires its reviewed SHA-256.
+# Defaults are pins for the exact stable SDK and current custom target above.
+INSTALLER_SHA256="${SFDK_INSTALLER_SHA256:-}"
+TARGET_SHA256="${SFDK_TARGET_SHA256:-}"
+TOOLING_SHA256="${SFDK_TOOLING_SHA256:-}"
+if [ -z "$INSTALLER_SHA256" ]; then
+  [ "$SDK_VERSION" = "$DEFAULT_SDK_VERSION" ] \
+    || die "no reviewed installer hash for SDK ${SDK_VERSION}; set SFDK_INSTALLER_SHA256"
+  INSTALLER_SHA256='1b5703da664a05743ffa93e68cff874f17f21076358adeb85145bd62bf0ddb86'
+fi
+if [ -z "$TARGET_SHA256" ]; then
+  { [ "$TARGET_VERSION" = "$DEFAULT_TARGET_VERSION" ] \
+    && [ "$TARGET_ARCH" = "$DEFAULT_TARGET_ARCH" ]; } \
+    || die "no reviewed target hash for ${TARGET_VERSION}/${TARGET_ARCH}; set SFDK_TARGET_SHA256"
+  TARGET_SHA256='031b21d568e96c8f398c62c57d801f48b4d0082a61a724913036c5c0bb7f622d'
+fi
+if [ -z "$TOOLING_SHA256" ]; then
+  [ "$TARGET_VERSION" = "$DEFAULT_TARGET_VERSION" ] \
+    || die "no reviewed tooling hash for ${TARGET_VERSION}; set SFDK_TOOLING_SHA256"
+  TOOLING_SHA256='f4df56c8aa0d3170ecd285b7c9425a5cf9a9b6a93cc170d8d4fe6f7aaff441ed'
+fi
+
+SFDK_CURL="${SFDK_CURL:-/usr/bin/curl}"
+SFDK_APT_GET="${SFDK_APT_GET:-/usr/bin/apt-get}"
+SFDK_STRINGS="${SFDK_STRINGS:-/usr/bin/strings}"
+RELEASE_ROOT='https://releases.sailfishos.org/sdk'
+INSTALLER_URL="${RELEASE_ROOT}/installers/${SDK_VERSION}/SailfishSDK-${SDK_VERSION}-linux64-online.run"
+TARGET_ARCHIVE="Sailfish_OS-${TARGET_VERSION}-Sailfish_SDK_Target-${TARGET_ARCH}.tar.7z"
+TOOLING_ARCHIVE="Sailfish_OS-${TARGET_VERSION}-Sailfish_SDK_Tooling-i486.tar.7z"
+TARGET_URL="${RELEASE_ROOT}/targets/${TARGET_ARCHIVE}"
+TOOLING_URL="${RELEASE_ROOT}/targets/${TOOLING_ARCHIVE}"
+TARGET_NAME="SailfishOS-${TARGET_VERSION}-${TARGET_ARCH}"
+TOOLING_NAME="SailfishOS-${TARGET_VERSION}"
+MIN_FREE_MB="${SFDK_MIN_FREE_MB:-15360}"
+WORK_DIR=''
+HOME_DIR=''
+STAGE_DIR=''
+STAGE_PARENT=''
+STAGE_PARENT_CREATED=0
+STAGED_FILES=()
+
+usage() {
+  cat <<EOF
+Usage: devbox-setup-sfdk
+
+Install Sailfish SDK ${SDK_VERSION} for ${DEVBOX_USER}, using a Docker build
+engine, then install and select ${TARGET_NAME}. Run as root in an interactive
+terminal; license acceptance is required before installation.
+
+Environment overrides (a changed artifact version/architecture also requires
+its reviewed SHA-256 override):
+  DEVBOX_USER                 work account (default: developer)
+  SFDK_SDK_VERSION            SDK release (default: ${DEFAULT_SDK_VERSION})
+  SFDK_TARGET_VERSION         Sailfish OS target (default: ${DEFAULT_TARGET_VERSION})
+  SFDK_TARGET_ARCH            aarch64, armv7hl or i486 (default: ${DEFAULT_TARGET_ARCH})
+  SFDK_INSTALLER_SHA256       reviewed online-installer SHA-256
+  SFDK_TARGET_SHA256          reviewed target-archive SHA-256
+  SFDK_TOOLING_SHA256         reviewed tooling-archive SHA-256
+  SFDK_MIN_FREE_MB            required free MiB per filesystem (default: 15360)
+
+Existing healthy SDK installations are preserved. A rerun with both the exact
+requested target and its matching tooling registered does not prompt, download,
+or reinstall anything.
+EOF
+}
+
+cleanup() {
+  local file qfile
+  for file in "${STAGED_FILES[@]}"; do
+    printf -v qfile '%q' "$file"
+    run_as_developer "rm -f -- $qfile" >/dev/null 2>&1 || true
+  done
+  if [ -n "$STAGE_DIR" ]; then
+    printf -v qfile '%q' "$STAGE_DIR"
+    run_as_developer "rmdir -- $qfile" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$STAGE_PARENT" ] && [ "$STAGE_PARENT_CREATED" -eq 1 ]; then
+    printf -v qfile '%q' "$STAGE_PARENT"
+    run_as_developer "rmdir -- $qfile" >/dev/null 2>&1 || true
+  fi
+  [ -z "$WORK_DIR" ] || rm -rf -- "$WORK_DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+run_as_developer() {
+  su - "$DEVBOX_USER" -c "$1"
+}
+
+developer_home() {
+  getent passwd "$DEVBOX_USER" | cut -d: -f6
+}
+
+# validate_developer_dir PATH [MODE] — reject symlinks, unexpected owners and
+# group/other-writable directories before developer-side files are consumed.
+# MODE, when supplied, converges permissions after ownership is validated.
+validate_developer_dir() {
+  local path="$1" mode="${2:-}" qpath quid qmode
+  printf -v qpath '%q' "$path"
+  printf -v quid '%q' "$DEVBOX_UID"
+  run_as_developer "test -d $qpath && test ! -L $qpath && test \"\$(realpath -e -- $qpath)\" = $qpath && test \"\$(stat -c %u -- $qpath)\" = $quid" \
+    || die "unsafe developer directory (symlink or ownership): ${path}"
+  if [ -n "$mode" ]; then
+    printf -v qmode '%q' "$mode"
+    run_as_developer "chmod $qmode $qpath" \
+      || die "could not converge permissions on ${path}"
+  fi
+  run_as_developer "perms=\"\$(stat -c %a -- $qpath)\" && (( (8#\$perms & 8#022) == 0 ))" \
+    || die "unsafe group/other permissions on developer directory: ${path}"
+}
+
+verify_sha256() {
+  local file="$1" expected="$2" actual
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  actual="$(sha256sum < "$file")" || return 1
+  actual="${actual%% *}"
+  [ "$actual" = "$expected" ]
+}
+
+# tools_list_has_entry LIST NAME — compare a complete tooling/target name,
+# ignoring only sfdk's whitespace and tree-drawing prefixes. Substring matches
+# such as NAME-old must never count as the requested installation.
+tools_list_has_entry() {
+  awk -v expected="$2" '
+    {
+      line=$0
+      sub(/^[[:space:]│├└─]+/, "", line)
+      split(line, field, /[[:space:]]+/)
+      if (field[1] == expected) found=1
+    }
+    END { exit(found ? 0 : 1) }
+  ' <<<"$1"
+}
+
+make_work_dir() {
+  [ -z "$WORK_DIR" ] || return 0
+  WORK_DIR="$(mktemp -d /tmp/devbox-setup-sfdk.XXXXXXXX)" \
+    || die 'could not create artifact staging directory'
+  chmod 0711 "$WORK_DIR"
+  mkdir -m 0700 "$WORK_DIR/download"
+  mkdir -m 0711 "$WORK_DIR/public"
+}
+
+# download_verified URL FILENAME EXPECTED_SHA256 MODE
+# Download in a root-only directory, verify before exposure, then move the
+# root-owned inode into a traverse-only public directory and verify it again.
+download_verified() {
+  local url="$1" name="$2" expected="$3" mode="$4"
+  local dest="$WORK_DIR/download/$name" public="$WORK_DIR/public/$name"
+  log "downloading ${name}"
+  "$SFDK_CURL" -q --proto '=https' --tlsv1.2 -fsSL \
+    --retry 3 --retry-delay 1 --output "$dest" "$url" \
+    || die "download failed: ${url}"
+  verify_sha256 "$dest" "$expected" \
+    || die "SHA-256 mismatch for ${name}; refusing to execute or install it"
+  mv "$dest" "$public"
+  chmod "$mode" "$public"
+  verify_sha256 "$public" "$expected" \
+    || die "staged SHA-256 mismatch for ${name}"
+}
+
+make_developer_stage_dir() {
+  [ -z "$STAGE_DIR" ] || return 0
+  local qparent qtemplate
+  validate_developer_dir "$HOME_DIR" ''
+  STAGE_PARENT="$HOME_DIR/.cache/devbox-setup-sfdk"
+  printf -v qparent '%q' "$STAGE_PARENT"
+  if run_as_developer "test -e $qparent || test -L $qparent"; then
+    run_as_developer "test -d $qparent && test ! -L $qparent" \
+      || die "SDK staging parent is not a real directory: ${STAGE_PARENT}"
+  else
+    run_as_developer "install -d -m 0700 $qparent" \
+      || die "could not create SDK staging parent as ${DEVBOX_USER}"
+    STAGE_PARENT_CREATED=1
+  fi
+  validate_developer_dir "$HOME_DIR/.cache" 0700
+  validate_developer_dir "$STAGE_PARENT" 0700
+  printf -v qtemplate '%q' "$STAGE_PARENT/run.XXXXXXXX"
+  STAGE_DIR="$(run_as_developer "mktemp -d $qtemplate")" \
+    || die 'could not create a unique developer staging directory'
+  validate_developer_dir "$STAGE_DIR" 0700
+}
+
+# stage_for_developer FILENAME EXPECTED_SHA256
+# sdk-assistant inside the build engine can only see shared-workspace files.
+# Copy each verified archive into a unique per-run home directory as developer
+# (root never writes developer-home paths), verify the copy there, and register
+# only files actually created by this invocation for cleanup.
+stage_for_developer() {
+  local name="$1" expected="$2"
+  local public="$WORK_DIR/public/$name" dest tmp
+  local qpublic qdest qtmp qtemplate qexpected
+  make_developer_stage_dir
+  dest="$STAGE_DIR/$name"
+  printf -v qpublic '%q' "$public"
+  printf -v qdest '%q' "$dest"
+  printf -v qtemplate '%q' "$STAGE_DIR/.archive.XXXXXXXX"
+  printf -v qexpected '%q' "$expected"
+  tmp="$(run_as_developer "mktemp $qtemplate")" \
+    || die "could not create a temporary archive as ${DEVBOX_USER}"
+  STAGED_FILES+=("$tmp")
+  printf -v qtmp '%q' "$tmp"
+  run_as_developer "test -f $qtmp && test ! -L $qtmp && cp $qpublic $qtmp && chmod 0444 $qtmp && actual=\"\$(sha256sum < $qtmp)\" && actual=\"\${actual%% *}\" && test \"\$actual\" = $qexpected && mv -fT $qtmp $qdest" \
+    || die "could not stage and verify ${name} in ${DEVBOX_USER}'s shared workspace"
+  STAGED_FILES+=("$dest")
+  STAGED_FILE="$dest"
+}
+
+apt_retry() {
+  local attempt
+  for attempt in 1 2 3; do
+    if "$SFDK_APT_GET" "$@"; then return 0; fi
+    log "apt-get $* failed (attempt ${attempt}/3), retrying in 30s…"
+    sleep 30
+  done
+  die "apt-get kept failing: $*"
+}
+
+install_host_packages() {
+  # QT_QPA_PLATFORM=minimal avoids a display, not the installer's Qt/X11
+  # linkage. These cover the current installer plus libraries reported by the
+  # Sailfish headless-install forum reports. No X server or VirtualBox is installed.
+  local packages=(
+    ca-certificates curl binutils libcrypt1
+    libx11-xcb1 libxcb-glx0 libxcb-icccm4 libxcb-image0 libxcb-shm0
+    libxcb-keysyms1 libxcb-randr0 libxcb-render0 libxcb-render-util0
+    libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1
+    libxcb-util1 libsm6 libice6 libxkbcommon0 libxkbcommon-x11-0
+    libegl1 libgl1 libwayland-client0 libwayland-cursor0 libwayland-egl1
+    libxcomposite1 libfontconfig1 libfreetype6 libharfbuzz0b
+  )
+  log 'installing headless installer runtime libraries (no X server)'
+  apt_retry update -y
+  apt_retry install -y --no-install-recommends "${packages[@]}"
+}
+
+check_free_space() {
+  local path="$1" free_mb
+  free_mb="$(df -Pm -- "$path" | awk 'NR==2 {print $4}')" \
+    || die "could not determine free space for ${path}"
+  [[ "$free_mb" =~ ^[0-9]+$ ]] || die "invalid free-space data for ${path}"
+  [ "$free_mb" -ge "$MIN_FREE_MB" ] \
+    || die "${path} has ${free_mb} MiB free; Sailfish SDK needs at least ${MIN_FREE_MB} MiB"
+}
+
+confirm_licenses() {
+  local installer="${1:-}" answer license
+  if [ -n "$installer" ]; then
+    # The pinned online installer carries this agreement as an embedded
+    # resource. Extract it without executing the installer; refuse to accept
+    # on the user's behalf if the expected text cannot be found.
+    if ! license="$("$SFDK_STRINGS" -n 12 "$installer" | awk '
+      index($0, "Jolla Developer Software Agreement for the Sailfish SDK") {
+        found=1; copying=1
+        sub(/^.*Jolla Developer Software Agreement/, "Jolla Developer Software Agreement")
+      }
+      copying && index($0, ";<a href=") { exit }
+      copying { print }
+      END { if (!found) exit 1 }
+    ')"; then
+      die 'could not extract the embedded Jolla license; refusing automatic acceptance'
+    fi
+    [ -n "$license" ] || die 'embedded Jolla license was empty; refusing automatic acceptance'
+    printf '\n%s\n\n' "$license"
+  fi
+  cat <<EOF
+The installer also carries GPLv2 and third-party component licenses. Component
+notices are listed under ${RELEASE_ROOT}/ and in the downloaded packages.
+Review those terms before continuing. No new installer or target installation
+has been started yet.
+EOF
+  read -r -p 'Type ACCEPT to accept all SDK/component licenses and continue: ' answer \
+    || die 'license prompt cancelled'
+  [ "$answer" = 'ACCEPT' ] || die 'license not accepted; aborting before installation'
+}
+
+ensure_wrapper() {
+  local home_dir="$1" sdk_bin="$2"
+  local bin_dir="$home_dir/.local/bin" wrapper="$home_dir/.local/bin/sfdk"
+  local tmp='' content
+  local qbin qwrapper qtmp qtemplate qsdk qcontent qfile qhook
+  validate_developer_dir "$home_dir" ''
+  printf -v qbin '%q' "$bin_dir"
+  printf -v qwrapper '%q' "$wrapper"
+  run_as_developer "test ! -L $qbin && mkdir -p $qbin" \
+    || die "SDK wrapper directory is invalid: ${bin_dir}"
+  validate_developer_dir "$home_dir/.local" 0755
+  validate_developer_dir "$bin_dir" 0755
+  printf -v qtemplate '%q' "$bin_dir/.sfdk.XXXXXXXX"
+  tmp="$(run_as_developer "mktemp $qtemplate")" \
+    || die "could not create a wrapper temporary file as ${DEVBOX_USER}"
+  STAGED_FILES+=("$tmp")
+  printf -v qtmp '%q' "$tmp"
+  printf -v qsdk '%q' "$sdk_bin"
+  printf -v content '#!/bin/sh\nexec %s "$@"' "$qsdk"
+  printf -v qcontent '%q' "$content"
+  run_as_developer "test -f $qtmp && test ! -L $qtmp && printf '%s\\n' $qcontent > $qtmp && chmod 0755 $qtmp && if test -f $qwrapper && test ! -L $qwrapper && test -x $qwrapper && cmp -s $qtmp $qwrapper; then rm -f $qtmp; else mv -fT $qtmp $qwrapper; fi" \
+    || die "could not install the sfdk wrapper as ${DEVBOX_USER}"
+
+  # Ubuntu's stock .profile already handles .local/bin, but an explicit guarded
+  # hook in both files also covers restored/minimal dotfiles and scripted shells.
+  # Keep the generated wrapper first even when the stock hook added the directory
+  # later in PATH; a second sourcing sees it first and does not add another copy.
+  printf -v qhook '%q' $'# devbox-setup-sfdk PATH\ncase "$PATH" in\n  "$HOME/.local/bin:"*) ;;\n  *) export PATH="$HOME/.local/bin:$PATH" ;;\nesac'
+  local rcfile
+  for rcfile in "$home_dir/.profile" "$home_dir/.bashrc"; do
+    printf -v qfile '%q' "$rcfile"
+    run_as_developer "if ! grep -qs 'devbox-setup-sfdk PATH' $qfile; then printf '%s\\n' $qhook >> $qfile; fi" \
+      || die "could not update ${rcfile} as ${DEVBOX_USER}"
+  done
+}
+
+require_sfdk_wrapper() {
+  local resolved
+  resolved="$(run_as_developer 'command -v sfdk' 2>/dev/null)" \
+    || die 'sfdk wrapper is not visible in a developer login shell'
+  [ "$resolved" = "$HOME_DIR/.local/bin/sfdk" ] \
+    || die "sfdk resolves to ${resolved}, expected ${HOME_DIR}/.local/bin/sfdk"
+}
+
+case "${1:-}" in
+  '') ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; die "unknown argument: $1" ;;
+esac
+
+[ "$(id -u)" -eq 0 ] || die 'run as root (ssh as root, or sudo -i)'
+[[ "$DEVBOX_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "invalid DEVBOX_USER: ${DEVBOX_USER}"
+[ "$DEVBOX_USER" != 'root' ] || die 'DEVBOX_USER must be a non-root work account'
+[[ "$SDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || die "SFDK_SDK_VERSION must be a full release (got: ${SDK_VERSION})"
+[[ "$TARGET_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || die "SFDK_TARGET_VERSION must be a four-part Sailfish OS release (got: ${TARGET_VERSION})"
+case "$TARGET_ARCH" in aarch64|armv7hl|i486) ;; *) die "unsupported SFDK_TARGET_ARCH: ${TARGET_ARCH}" ;; esac
+[[ "$MIN_FREE_MB" =~ ^[0-9]+$ ]] || die "SFDK_MIN_FREE_MB must be a non-negative integer (got: ${MIN_FREE_MB})"
+for hash in "$INSTALLER_SHA256" "$TARGET_SHA256" "$TOOLING_SHA256"; do
+  [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || die 'artifact SHA-256 overrides must be 64 lowercase hex characters'
+done
+[ -x "$SFDK_CURL" ] || die "curl not executable: ${SFDK_CURL}"
+[ -x "$SFDK_APT_GET" ] || die "apt-get not executable: ${SFDK_APT_GET}"
+
+case "$(uname -m)" in
+  x86_64|amd64) ;;
+  *) die "Sailfish SDK supports x86-64 hosts only (found $(uname -m)); use an x86-64 VM" ;;
+esac
+
+# shellcheck disable=SC1091
+. /etc/os-release
+[ "$ID" = 'ubuntu' ] && [ "$VERSION_ID" = '26.04' ] \
+  || die "Sailfish SDK setup targets Ubuntu 26.04 (found ${PRETTY_NAME:-unknown})"
+DEVBOX_UID="$(id -u "$DEVBOX_USER")" || die "work account does not exist: ${DEVBOX_USER}"
+[[ "$DEVBOX_UID" =~ ^[0-9]+$ ]] || die "could not resolve a numeric UID for ${DEVBOX_USER}"
+[ "$DEVBOX_UID" -ne 0 ] || die "DEVBOX_USER must resolve to a non-root UID"
+HOME_DIR="$(developer_home)"
+[ -n "$HOME_DIR" ] || die "could not determine ${DEVBOX_USER}'s home"
+case "$HOME_DIR" in *[[:space:]]*) die "SDK installation paths cannot contain whitespace: ${HOME_DIR}" ;; esac
+SDK_HOME="$HOME_DIR/SailfishOS"
+SDK_BIN="$SDK_HOME/bin/sfdk"
+printf -v Q_SDK_BIN '%q' "$SDK_BIN"
+printf -v Q_SDK_HOME '%q' "$SDK_HOME"
+printf -v Q_TARGET '%q' "$TARGET_NAME"
+printf -v Q_TOOLING '%q' "$TOOLING_NAME"
+
+SDK_PRESENT=0
+TARGET_PRESENT=0
+TOOLING_PRESENT=0
+TOOLS_LIST=''
+if run_as_developer "test -L $Q_SDK_HOME"; then
+  die "SDK home must not be a symlink: ${SDK_HOME}"
+fi
+if run_as_developer "test -x $Q_SDK_BIN"; then
+  SDK_PRESENT=1
+  if ! TOOLS_LIST="$(run_as_developer "$Q_SDK_BIN tools list" 2>/dev/null)"; then
+    die "existing ${SDK_BIN} is not functional; repair it before rerunning setup"
+  fi
+  if tools_list_has_entry "$TOOLS_LIST" "$TARGET_NAME"; then TARGET_PRESENT=1; fi
+  if tools_list_has_entry "$TOOLS_LIST" "$TOOLING_NAME"; then
+    TOOLING_PRESENT=1
+  fi
+  log "existing SDK preserved: $(run_as_developer "$Q_SDK_BIN --version" 2>/dev/null || echo 'version unknown')"
+elif run_as_developer "test -e $Q_SDK_HOME || test -L $Q_SDK_HOME"; then
+  die "incomplete SDK directory exists at ${SDK_HOME}; refusing to delete or overwrite it"
+fi
+
+if [ "$SDK_PRESENT" -eq 1 ] && [ "$TARGET_PRESENT" -eq 1 ] && [ "$TOOLING_PRESENT" -eq 1 ]; then
+  ensure_wrapper "$HOME_DIR" "$SDK_BIN"
+  run_as_developer "$Q_SDK_BIN config --push target $Q_TARGET" >/dev/null \
+    || die "could not select ${TARGET_NAME}"
+  run_as_developer "$Q_SDK_BIN engine start" >/dev/null \
+    || die 'could not start the existing Docker build engine'
+  run_as_developer "$Q_SDK_BIN engine exec true" >/dev/null \
+    || die 'the existing Docker build engine failed its health check'
+  require_sfdk_wrapper
+  log "ready — ${TARGET_NAME} is installed and selected; no downloads needed"
+  exit 0
+fi
+
+[ -t 0 ] \
+  || die 'an interactive terminal is required for license acceptance; run devbox-setup-sfdk from an SSH/LXC session'
+
+run_as_developer 'docker info >/dev/null 2>&1' \
+  || die "Docker is unavailable to ${DEVBOX_USER}; use rootful Docker, verify group membership, and enable LXC security.nesting when applicable"
+DOCKER_ROOT="$(run_as_developer 'docker info --format "{{.DockerRootDir}}"' 2>/dev/null)" \
+  || die 'could not determine Docker data-root'
+[ -n "$DOCKER_ROOT" ] || die 'Docker returned an empty data-root'
+check_free_space "$HOME_DIR"
+check_free_space "$DOCKER_ROOT"
+
+if [ "$SDK_PRESENT" -eq 0 ]; then
+  install_host_packages
+  make_work_dir
+  download_verified "$INSTALLER_URL" 'sailfish-sdk-installer.run' "$INSTALLER_SHA256" 0555
+  INSTALLER_FILE="$WORK_DIR/public/sailfish-sdk-installer.run"
+  confirm_licenses "$INSTALLER_FILE"
+
+  # Keep the forced IDE/sfdk payload, but deselect the emulator, older default
+  # targets/tooling and optional IDE extras. The verified custom target is
+  # installed below. Qt Creator itself is a forced upstream component.
+  REMOVE_PACKAGES='org.merproject.emulators.emulator_latest,org.merproject.targets.SailfishOS_latest_aarch64,org.merproject.targets.SailfishOS_latest_armv7hl,org.merproject.targets.SailfishOS_latest_i486,org.merproject.targets.toolings.SailfishOS_latest,org.merproject.qmllive,org.merproject.linguist'
+  printf -v Q_INSTALLER '%q' "$INSTALLER_FILE"
+  printf -v Q_REMOVE '%q' "remove-packages=${REMOVE_PACKAGES}"
+  log "installing Sailfish SDK ${SDK_VERSION} as ${DEVBOX_USER} with the Docker build engine"
+  run_as_developer "QT_QPA_PLATFORM=minimal $Q_INSTALLER --verbose non-interactive=1 accept-licenses=1 build-engine-type=docker $Q_REMOVE" \
+    || die "Sailfish SDK installer failed; see the output above and ${SDK_HOME} logs"
+  run_as_developer "test -x $Q_SDK_BIN" \
+    || die 'installer completed without a usable bin/sfdk'
+  SDK_PRESENT=1
+  TOOLS_LIST="$(run_as_developer "$Q_SDK_BIN tools list" 2>/dev/null)" \
+    || die 'sfdk tools list failed after installation'
+  if tools_list_has_entry "$TOOLS_LIST" "$TARGET_NAME"; then TARGET_PRESENT=1; fi
+  if tools_list_has_entry "$TOOLS_LIST" "$TOOLING_NAME"; then
+    TOOLING_PRESENT=1
+  fi
+else
+  confirm_licenses
+fi
+
+if [ "$TOOLING_PRESENT" -eq 0 ] || [ "$TARGET_PRESENT" -eq 0 ]; then
+  make_work_dir
+  log "starting the Docker build engine for ${TARGET_NAME}"
+  run_as_developer "$Q_SDK_BIN engine start" \
+    || die 'could not start the Docker build engine'
+
+  if [ "$TOOLING_PRESENT" -eq 0 ]; then
+    download_verified "$TOOLING_URL" "$TOOLING_ARCHIVE" "$TOOLING_SHA256" 0444
+    stage_for_developer "$TOOLING_ARCHIVE" "$TOOLING_SHA256"
+    printf -v Q_ARCHIVE '%q' "$STAGED_FILE"
+    log "installing verified custom tooling ${TOOLING_NAME}"
+    # install-custom has no noninteractive flag in SDK 3.13.5. Its underlying
+    # assistant does; the staged file is under the shared home visible here.
+    run_as_developer "$Q_SDK_BIN engine exec -- sdk-assistant --non-interactive tooling create $Q_TOOLING $Q_ARCHIVE" \
+      || die "custom tooling installation failed for ${TOOLING_NAME}"
+    TOOLING_PRESENT=1
+  fi
+
+  if [ "$TARGET_PRESENT" -eq 0 ]; then
+    download_verified "$TARGET_URL" "$TARGET_ARCHIVE" "$TARGET_SHA256" 0444
+    stage_for_developer "$TARGET_ARCHIVE" "$TARGET_SHA256"
+    printf -v Q_ARCHIVE '%q' "$STAGED_FILE"
+    log "installing verified custom target ${TARGET_NAME}"
+    run_as_developer "$Q_SDK_BIN engine exec -- sdk-assistant --non-interactive target create $Q_TARGET $Q_ARCHIVE --tooling $Q_TOOLING --no-snapshot" \
+      || die "custom target installation failed for ${TARGET_NAME}"
+  fi
+fi
+
+# Never report readiness from a partial or near-match listing. This also
+# repairs the inconsistent target-present/tooling-absent state above.
+TOOLS_LIST="$(run_as_developer "$Q_SDK_BIN tools list" 2>/dev/null)" \
+  || die 'sfdk tools list failed after installation'
+tools_list_has_entry "$TOOLS_LIST" "$TOOLING_NAME" \
+  || die "required tooling ${TOOLING_NAME} is not exactly registered"
+tools_list_has_entry "$TOOLS_LIST" "$TARGET_NAME" \
+  || die "required target ${TARGET_NAME} is not exactly registered"
+
+run_as_developer "$Q_SDK_BIN config --push target $Q_TARGET" \
+  || die "could not select ${TARGET_NAME}"
+ensure_wrapper "$HOME_DIR" "$SDK_BIN"
+run_as_developer "$Q_SDK_BIN engine start" >/dev/null \
+  || die 'could not start the Docker build engine'
+run_as_developer "$Q_SDK_BIN engine exec true" >/dev/null \
+  || die 'Docker build engine health check failed'
+require_sfdk_wrapper
+
+log "ready — SDK ${SDK_VERSION}, Docker build engine, target ${TARGET_NAME}"
+log "next: su - ${DEVBOX_USER}, then run 'sfdk build' from a packaged project"

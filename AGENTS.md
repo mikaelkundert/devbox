@@ -32,6 +32,7 @@ test/run-in-docker.sh                   # full container test (default ubuntu:26
 test/run-backup.sh                     # password-only backup/restore fixtures
 test/run-bootstrap.sh                  # bootstrap/manifest tamper fixtures
 test/run-integrity.sh                  # Rustup/OpenCode artifact tamper fixtures
+test/run-sfdk.sh                       # Sailfish SDK setup/tamper fixtures
 shellcheck bin/* install.sh scripts/install.sh scripts/lib/*.sh \
   scripts/modules/*.sh test/*.sh        # not wired up yet — run it if available
 bin/set-repo OWNER/REPO [ref]           # refresh bootstrap + README hashes (run from a checkout)
@@ -87,18 +88,25 @@ which has no pam_motd either), and writes
   DEVBOX_PROVIDERS in bin/devbox-banner (login-banner provider hints);
   DEVBOX_BANNER_IN_SHELL/DEVBOX_BANNER_SHOWN in the /etc/bash.bashrc and
   /etc/profile.d/devbox-banner.sh hooks 90-finalize installs (lxc-exec
-  and su - login-shell banner off/silent).
+  and su - login-shell banner off/silent);
+  SFDK_SDK_VERSION/SFDK_TARGET_VERSION/SFDK_TARGET_ARCH/SFDK_MIN_FREE_MB and
+  the corresponding reviewed SHA-256 overrides in bin/devbox-setup-sfdk.
   No hardcoded versions inside modules.
 - **bin/** holds standalone day-2 utilities: devbox-info and devbox-banner
-  (read-only, any user), devbox-update (root).
-  Self-contained scripts with the same strict-bash header and their own
-  `log()` prefix — devbox-banner is the exception on the log prefix: it is
-  display-only. set-repo is the exception on location — it edits files in a
+  (read-only, any user), devbox-update (root), devbox-setup-sfdk (root,
+  interactive, optional x86-64 Sailfish SDK + Docker target setup), and the
+  backup/restore tools (user). Self-contained scripts with the same strict-bash
+  header and their own `log()` prefix — devbox-banner is the exception on the
+  log prefix: it is display-only. Standalone downloaders embed reviewed
+  artifact pins because scripts/lib is not installed with them;
+  devbox-setup-sfdk verifies its installer and custom target archives before
+  execution. set-repo is the exception on location — it edits files in a
   checkout rather than running on a box.
 - **Comments explain why**, not just what — rationale comments (e.g. the docker
   channel fallback) live next to the logic they justify.
 - **Docs**: README.md is the user-facing source of truth; docs/hetzner.md,
-  docs/upcloud.md and docs/lxc.md are create/verify/destroy runbooks.
+  docs/upcloud.md and docs/lxc.md are create/verify/destroy runbooks;
+  docs/sailfish-sdk.md covers the optional headless SDK utility.
   Update them whenever knobs, paths, or behavior change.
 
 ## Gotchas

@@ -143,20 +143,27 @@ key. Other credentials in `$HOME` still ride along inside the encrypted
 archive, so protect the repository passphrase accordingly.
 
 Excluded (rebuildable): `~/.nvm`, `~/.rustup`, `~/.cargo/registry`,
-`~/.opencode/bin`, `~/.npm`, `~/.cache` — version-pinned, arch-specific
-binaries that provisioning re-installs; restoring them would resurrect stale
-tools over fresh ones. Plus per-project artifacts: `node_modules`, `target`,
-`.venv`, `__pycache__`.
+`~/.opencode/bin`, `~/SailfishOS`, `~/.config/SailfishSDK`, `~/.npm`,
+`~/.cache` — version-pinned, arch-specific binaries that provisioning or a
+day-2 utility re-installs; restoring them would resurrect stale tools over
+fresh ones. The Sailfish SDK exclusions are also passed directly to Borg, so
+they remain in force when an older customized `excludes` file lacks the new
+default patterns. Restore unconditionally filters `SailfishOS`,
+`.config/SailfishSDK`, and the generated `.local/bin/sfdk` wrapper from every
+archive, including old archives and dry-run output. Plus per-project artifacts:
+`node_modules`, `target`, `.venv`, `__pycache__`. Reinstall the optional SDK
+with `devbox-setup-sfdk` (see `sailfish-sdk.md`).
 
 Instead of the bytes, tiny manifests record what to reinstall:
 `~/.config/devbox-backup/manifests/npm-globals.json` and `cargo-installs.txt`
 (captured before every backup).
 
 Old archives may contain a legacy config with saved credentials, temporary
-`config.*` files, or a legacy `id_ed25519` keypair. Restore always excludes the
-local config, status, `known_hosts`, host-key scan/temp files, and
-`id_ed25519*` files, so those old authentication materials are not reintroduced
-by `devbox-restore`; the freshly verified `known_hosts` pin is excluded as well.
+`config.*` files, a legacy `id_ed25519` keypair, or reproducible Sailfish SDK
+payloads. Restore always excludes the local config, status, `known_hosts`,
+host-key scan/temp files, `id_ed25519*` files, SDK payload/config, and the
+generated `sfdk` wrapper, so those materials are not reintroduced by
+`devbox-restore`; the freshly verified `known_hosts` pin is excluded as well.
 New backups also exclude legacy keypairs and interrupted credential/host-key
 temporary files, even when an older customized excludes file is in use.
 
@@ -198,7 +205,8 @@ supported. Configure a fresh box interactively instead.
    `~/.config/devbox-backup/manifests/` (`npm i -g …` / `cargo install …`).
 2. If the archive predates this box's provisioning, re-run as root:
    `bash /opt/devbox-setup/scripts/install.sh` — idempotent, re-arms the
-   PATH hooks the restored dotfiles may not know yet.
+   PATH hooks the restored dotfiles may not know yet. If you used Sailfish
+   SDK, run `devbox-setup-sfdk` separately to reinstall its excluded payload.
 3. Take the new box's first backup: `su - developer -c 'devbox-backup'` —
    same profile, same repository, dedup picks up where the old box left off.
    Prompt for both secrets again.

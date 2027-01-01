@@ -516,14 +516,16 @@ write_default_excludes() {
 # devbox-backup exclude patterns — borg fnmatch style, paths relative to
 # $HOME. Comment lines like this one are ignored; edit freely.
 #
-# Provisioned toolchains & caches (re-installed by scripts/install.sh; their
-# versions live in the manifests/ dir instead of the archive):
+# Provisioned toolchains & caches (re-installed by provisioning/day-2 utilities;
+# their versions live in the manifests/ dir instead of the archive):
 ./.cache
 ./.nvm
 ./.rustup
 ./.cargo/registry
 ./.npm
 ./.opencode/bin
+./SailfishOS
+./.config/SailfishSDK
 #
 # Per-project build artifacts (rebuildable from lockfiles/sources):
 **/node_modules
@@ -760,6 +762,10 @@ do_backup() {
   ARCHIVE="${DEVBOX_BACKUP_PROFILE}-$(date -u '+%Y%m%dT%H%M%SZ')"
   local -a opts=(
     --stats --compress zstd --exclude-from "$EXCLUDES_FILE"
+    # Reproducible SDK payloads stay out even with an older customized
+    # excludes file; the default file alone would not converge those boxes.
+    --exclude 'sh:SailfishOS'
+    --exclude 'sh:.config/SailfishSDK'
     --exclude 'sh:.config/devbox-backup/id_ed25519*'
     --exclude 'sh:.config/devbox-backup/config.*'
     --exclude 'sh:.config/devbox-backup/hostkey-scan.*'

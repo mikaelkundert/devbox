@@ -157,7 +157,8 @@ FAKE_NVM
   command -v sshpass >/dev/null
   command -v devbox-backup >/dev/null
   command -v devbox-restore >/dev/null
-  echo "== PASS: backup tooling present (borg, sshpass, devbox-backup, devbox-restore) =="
+  command -v devbox-setup-sfdk >/dev/null
+  echo "== PASS: day-2 tools present (backup/restore + optional Sailfish SDK setup) =="
   # Timezone: the sandbox has no systemd, so this also exercises the
   # non-systemd path of 05-timezone (symlink + /etc/timezone write); the
   # double run above already proved it converges to a no-op.

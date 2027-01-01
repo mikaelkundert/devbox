@@ -796,13 +796,17 @@ else
 fi
 
 # An archive may carry manifests and the excludes file, but never replace this
-# box's config/status/known_hosts or reintroduce legacy keys and credentials.
-# This guard is unconditional, including for old archives and --dry-run output.
+# box's config/status/known_hosts, reintroduce legacy keys/credentials, or
+# resurrect reproducible SDK payloads and their generated wrapper. These guards
+# are unconditional, including for old archives and --dry-run output.
 opts=(--list)
 if [ "$DRY_RUN" -eq 1 ]; then
   opts+=(--dry-run)
 fi
 opts+=(
+  --exclude 'sh:SailfishOS'
+  --exclude 'sh:.config/SailfishSDK'
+  --exclude 'sh:.local/bin/sfdk'
   --exclude 'sh:.config/devbox-backup/config'
   --exclude 'sh:.config/devbox-backup/config.*'
   --exclude 'sh:.config/devbox-backup/status'
